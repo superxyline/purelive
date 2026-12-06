@@ -43,6 +43,15 @@ class PageSettingsPage extends GetView<SettingsService> {
               ),
             ),
           ]),
+          context.buildGroupTitle(i18n("douyu_replay_filter_group")),
+          context.buildModernCard([
+            context.buildSwitchTile(
+              title: i18n('douyu_replay_filter'),
+              subtitle: i18n('douyu_replay_filter_desc'),
+              value: SettingsService.to.app.hideDouyuReplay,
+              icon: Remix.filter_3_line,
+            ),
+          ]),
           const SizedBox(height: 32),
         ],
       ),

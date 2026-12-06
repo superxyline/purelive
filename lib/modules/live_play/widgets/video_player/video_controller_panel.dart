@@ -221,6 +221,10 @@ class _VideoControllerPanelState extends State<VideoControllerPanel> {
         child: Obx(() {
           final double currentVolume = controller.currentVolume.value;
           final int percentage = (currentVolume * 100).round();
+          // 音量增强开启时上限为 200%：进度条按上限归一化，超 100% 的部分
+          // 用高亮色区分（内核增益段）
+          final double maxVolume = SettingsService.to.player.maxVolume;
+          final bool boosting = currentVolume > 1.0;
 
           final IconData iconData = currentVolume <= 0
               ? Icons.volume_mute
@@ -256,9 +260,11 @@ class _VideoControllerPanelState extends State<VideoControllerPanel> {
                                   width: 100,
                                   height: 20,
                                   child: LinearProgressIndicator(
-                                    value: currentVolume,
+                                    value: (currentVolume / maxVolume).clamp(0.0, 1.0),
                                     backgroundColor: Colors.white38,
-                                    valueColor: const AlwaysStoppedAnimation(Colors.white),
+                                    valueColor: AlwaysStoppedAnimation(
+                                      boosting ? Colors.orangeAccent : Colors.white,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -576,6 +582,11 @@ class ErrorWidget extends StatelessWidget {
 }
 
 // Top action bar widgets
+
+/// [BackButton] 的固定宽度（12 内边距 × 2 + 24 图标）。顶栏右上角按钮组的
+/// 可用宽度要把标题区之外的这个宽度扣掉，标题（Expanded）拿剩余部分。
+const double _kTopBarBackButtonWidth = 48;
+
 class TopActionBar extends StatelessWidget {
   const TopActionBar({super.key, required this.controller, required this.barHeight});
 
@@ -620,59 +631,79 @@ class TopActionBar extends StatelessWidget {
                 colors: [Colors.transparent, Colors.black45],
               ),
             ),
-          child: Row(
-            children: [
-              if (GlobalPlayerState.to.fullscreenUI) BackButton(controller: controller),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        controller.room.title!,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.t16.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          decoration: TextDecoration.none,
-                        ),
-                      ),
-                      if (controller.room.currentProgramme != null && controller.room.currentProgramme!.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          "${i18n('now_playing')}: ${controller.room.currentProgramme!}",
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.85),
-                            decoration: TextDecoration.none,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final fullscreen = GlobalPlayerState.to.fullscreenUI;
+              // 右上角按钮组。窄屏（360dp 手机竖屏全屏）放不下时整组等比缩小，
+              // 而不是让 Row 溢出、把最右边的小窗按钮裁掉。
+              final actions = Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (fullscreen) ...[
+                    IconButton(
+                      icon: const Icon(Icons.swap_horiz_outlined),
+                      tooltip: i18n('switch_live_room'),
+                      color: Colors.white,
+                      onPressed: () {
+                        Get.dialog(PlayOther(controller: Get.find<LivePlayController>()));
+                      },
+                    ),
+                    const DatetimeInfo(),
+                    BatteryInfo(controller: controller),
+                  ],
+                  TempMuteButton(controller: controller),
+                  AudioOnlyButton(controller: controller),
+                  if (PlatformUtils.isAndroid) CastButton(controller: controller),
+                  // 全屏/非全屏都提供：全屏时点一下直接收进小窗
+                  if (PlatformUtils.isAndroid) PIPButton(controller: controller),
+                  if (PlatformUtils.isWindows) PIPButton(controller: controller),
+                ],
+              );
+              return Row(
+                children: [
+                  if (fullscreen) BackButton(controller: controller),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            controller.room.title!,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyles.t16.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              decoration: TextDecoration.none,
+                            ),
                           ),
-                        ),
-                      ],
-                    ],
+                          if (controller.room.currentProgramme != null && controller.room.currentProgramme!.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              "${i18n('now_playing')}: ${controller.room.currentProgramme!}",
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.85),
+                                decoration: TextDecoration.none,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
-
-              if (GlobalPlayerState.to.fullscreenUI) ...[
-                IconButton(
-                  icon: const Icon(Icons.swap_horiz_outlined),
-                  tooltip: i18n('switch_live_room'),
-                  color: Colors.white,
-                  onPressed: () {
-                    Get.dialog(PlayOther(controller: Get.find<LivePlayController>()));
-                  },
-                ),
-                const DatetimeInfo(),
-                BatteryInfo(controller: controller),
-              ],
-              TempMuteButton(controller: controller),
-              AudioOnlyButton(controller: controller),
-              if (PlatformUtils.isAndroid) CastButton(controller: controller),
-              if (!GlobalPlayerState.to.fullscreenUI && PlatformUtils.isAndroid) PIPButton(controller: controller),
-              if (PlatformUtils.isWindows) PIPButton(controller: controller),
-            ],
+                  ConstrainedBox(
+                    // 标题（Expanded）只拿按钮组剩下的宽度；按钮组最多占
+                    // 「扣除返回键后的全部宽度」，超出部分由 FittedBox 等比缩小。
+                    constraints: BoxConstraints(
+                      maxWidth: (constraints.maxWidth - (fullscreen ? _kTopBarBackButtonWidth : 0)).clamp(0.0, double.infinity),
+                    ),
+                    child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight, child: actions),
+                  ),
+                ],
+              );
+            },
           ),
         ),
         ),
@@ -805,6 +836,8 @@ class PIPButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return IconButton(
       tooltip: i18n('float_window_play'),
+      visualDensity: VisualDensity.compact,
+      iconSize: 21,
       color: Colors.white,
       onPressed: () {
         GlobalPlayerService.instance.playerManager.enablePip();
@@ -946,12 +979,13 @@ class BrightnessVolumnDargAreaState extends State<BrightnessVolumnDargArea> {
 
     double dragRange = _updateDargVarVal + deltaValue;
 
-    dragRange = dragRange.clamp(0.0, 1.0);
-
+    // 亮度恒 0~1；音量上限跟随音量增强开关（默认 1.0，开启后 2.0）
     if ((dragRange - _updateDargVarVal).abs() > 0.001) {
       if (_isDargLeft) {
+        dragRange = dragRange.clamp(0.0, 1.0);
         controller.setBrightness(dragRange);
       } else {
+        dragRange = dragRange.clamp(0.0, SettingsService.to.player.maxVolume);
         controller.setVolume(dragRange);
       }
       setState(() => _updateDargVarVal = dragRange);

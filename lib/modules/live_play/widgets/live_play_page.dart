@@ -24,6 +24,7 @@ import 'package:pure_live/modules/live_play/widgets/video_player/video_controlle
 import 'package:pure_live/routes/app_navigation.dart';
 import 'package:pure_live/player/core/secondary_player_service.dart';
 import 'package:pure_live/player/core/audio_companion_service.dart';
+import 'package:pure_live/player/core/player_manager.dart';
 import 'package:pure_live/modules/live_play/widgets/audio_companion/audio_companion_align_page.dart';
 import 'package:pure_live/modules/live_play/widgets/dual_view/dual_view_picker_sheet.dart';
 import 'package:pure_live/modules/live_play/widgets/dual_view/secondary_window.dart';
@@ -128,7 +129,18 @@ class LivePlayPage extends GetView<LivePlayController> {
                   final manager = GlobalPlayerService.instance.playerManager;
                   final isInPip = manager.isInPip.value || manager.isPipPreparing.value;
                   if (isInPip) return const SizedBox.shrink();
-                  return DraggableSecondaryWindow(maxWidth: constraints.maxWidth, maxHeight: constraints.maxHeight);
+                  // 进小窗的浮层淡出阶段：副窗口随控制栏一起淡出，
+                  // 避免切紧凑布局时突兀消失
+                  final entering = manager.isPipEntering.value;
+                  return IgnorePointer(
+                    ignoring: entering,
+                    child: AnimatedOpacity(
+                      opacity: entering ? 0 : 1,
+                      duration: PlayerManager.pipEnterFadeDuration,
+                      curve: Curves.easeOut,
+                      child: DraggableSecondaryWindow(maxWidth: constraints.maxWidth, maxHeight: constraints.maxHeight),
+                    ),
+                  );
                 }),
               ],
             ),

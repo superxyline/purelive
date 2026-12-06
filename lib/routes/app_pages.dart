@@ -1,4 +1,5 @@
 import 'package:pure_live/common/index.dart';
+import 'package:pure_live/common/widgets/toolbar_scroll_to_top.dart';
 import 'package:pure_live/modules/web_search/web_search_page.dart';
 import 'package:pure_live/modules/home/home_page.dart';
 import 'package:pure_live/modules/about/about_page.dart';
@@ -52,7 +53,20 @@ import 'package:pure_live/modules/esports/esports_page.dart';
 class AppPages {
   AppPages._();
 
-  static final routes = [
+  /// 不套「双击工具栏回顶部」外壳的路由：播放页、启动页没有可回顶的列表。
+  static const Set<String> _routesWithoutToolBarShell = {RoutePath.kLivePlay, RoutePath.kSplash};
+
+  /// 每个路由页面外面套一层 [ToolBarScrollToTop]：双击状态栏下方一行（标题/页签）
+  /// 让本页主列表回到顶部。外壳只旁听指针，不改变页面原有的触摸响应。
+  static List<GetPage> _withToolBarScrollToTop(List<GetPage> pages) => [
+    for (final page in pages)
+      if (_routesWithoutToolBarShell.contains(page.name))
+        page
+      else
+        page.copyWith(page: () => ToolBarScrollToTop(child: page.page())),
+  ];
+
+  static final routes = _withToolBarScrollToTop([
     GetPage(name: RoutePath.kInitial, page: HomePage.new, participatesInRootNavigator: true, preventDuplicates: true),
     GetPage(name: RoutePath.kFavorite, page: FavoritePage.new),
     GetPage(name: RoutePath.kPopular, page: PopularPage.new),
@@ -158,5 +172,5 @@ class AppPages {
     ),
 
     GetPage(name: RoutePath.kSettingsTags, page: () => const TagManagementPage(), bindings: [TagManagementBinding()]),
-  ];
+  ]);
 }

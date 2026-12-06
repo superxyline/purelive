@@ -4,6 +4,7 @@ import 'package:pure_live/common/index.dart';
 import 'package:pure_live/modules/favorite/favorite_tag_bar.dart';
 import 'package:pure_live/modules/favorite/room_grid_view.dart';
 import 'package:pure_live/common/widgets/common_appbar_actions.dart';
+import 'package:pure_live/common/widgets/toolbar_scroll_to_top.dart';
 import 'package:pure_live/modules/tags/tag_management_controller.dart';
 import 'package:pure_live/modules/favorite/batch_actions_bar.dart';
 
@@ -252,22 +253,26 @@ class _FavoriteSiteTabsState extends State<_FavoriteSiteTabs> {
     final tabController = _tabController ?? DefaultTabController.of(context);
     return Column(
       children: [
-        TabBar(
-          isScrollable: true,
-          tabs: availableSitesList
-              .asMap()
-              .entries
-              .map(
-                (e) => Tab(
-                  child: PlatformTab(
-                    siteId: e.value.id,
-                    label: e.value.name,
-                    tabController: tabController,
-                    index: e.key,
+        DoubleTapToTop(
+          // 平台页签栏在工具栏外壳的监听范围之外，双击回顶部自己接。
+          onDoubleTap: () => ToolBarScrollToTop.scrollToTop(context),
+          child: TabBar(
+            isScrollable: true,
+            tabs: availableSitesList
+                .asMap()
+                .entries
+                .map(
+                  (e) => Tab(
+                    child: PlatformTab(
+                      siteId: e.value.id,
+                      label: e.value.name,
+                      tabController: tabController,
+                      index: e.key,
+                    ),
                   ),
-                ),
-              )
-              .toList(),
+                )
+                .toList(),
+          ),
         ),
         // 标签筛选行固定在滚动区之外：下拉刷新/上拉加载的浮动指示器不再与标签名重叠
         const FavoriteTagBar(),

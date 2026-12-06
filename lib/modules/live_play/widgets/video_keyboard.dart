@@ -63,14 +63,14 @@ class _VideoKeyboardShortcutsState extends State<VideoKeyboardShortcuts> {
         const SingleActivator(LogicalKeyboardKey.arrowUp): () async {
           double? volume = await widget.controller.volume();
           volume = (volume ?? 1.0) + 0.05;
-          volume = volume.clamp(0.0, 1.0);
+          volume = volume.clamp(0.0, SettingsService.to.player.maxVolume);
           widget.controller.setVolume(volume);
           widget.controller.updateVolumn(volume);
         },
         const SingleActivator(LogicalKeyboardKey.arrowDown): () async {
           double? volume = await widget.controller.volume();
           volume = (volume ?? 1.0) - 0.05;
-          volume = volume.clamp(0.0, 1.0);
+          volume = volume.clamp(0.0, SettingsService.to.player.maxVolume);
           widget.controller.setVolume(volume);
           widget.controller.updateVolumn(volume);
         },

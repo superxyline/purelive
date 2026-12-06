@@ -44,7 +44,7 @@ class LocalPlatformPack {
 
 class LocalInteractionController extends GetxController {
   final RxBool enabled = hiveBool('localInteraction.enabled', true);
-  final RxString userName = hiveString('localInteraction.userName', 'Pure Live');
+  final RxString userName = hiveString('localInteraction.userName', 'Focus Live');
   final RxString selectedTitle = hiveString('localInteraction.title', 'listener');
   final RxBool showAsDanmaku = hiveBool('localInteraction.showAsDanmaku', true);
   final RxBool showPlatformBadge = hiveBool('localInteraction.showPlatformBadge', true);

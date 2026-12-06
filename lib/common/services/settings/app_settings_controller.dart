@@ -34,6 +34,8 @@ class AppSettingsController extends GetxController {
   final RxBool showSplashPage = hiveBool('showSplashPage', true);
   final RxBool enableHighRefreshRate = hiveBool('enableHighRefreshRate', true);
   final RxBool preferRealOnlineCounts = hiveBool('preferRealOnlineCounts', false);
+  /// 斗鱼热门/分区列表是否过滤轮播（回放）直播间；长按斗鱼页签或在列表设置里切换
+  final RxBool hideDouyuReplay = hiveBool('hideDouyuReplay', false);
   late final RxList<String> realOnlinePlatforms = hiveStringList('realOnlinePlatforms', defaultRealOnlinePlatforms);
 
   late final RxList<String> savedMenuIds = hiveStringList('savedMenuIds', HomeMenu.values.map((e) => e.id).toList());
@@ -123,6 +125,7 @@ class AppSettingsController extends GetxController {
       'showSplashPage': showSplashPage.v,
       'enableHighRefreshRate': enableHighRefreshRate.v,
       'preferRealOnlineCounts': preferRealOnlineCounts.v,
+      'hideDouyuReplay': hideDouyuReplay.v,
       'realOnlinePlatforms': realOnlinePlatforms.v,
       'savedMenuIds': savedMenuIds.v,
       'useLiquidGlass': useLiquidGlass.v,
@@ -146,6 +149,7 @@ class AppSettingsController extends GetxController {
     showSplashPage.v = json['showSplashPage'] ?? true;
     enableHighRefreshRate.v = json['enableHighRefreshRate'] ?? true;
     preferRealOnlineCounts.v = json['preferRealOnlineCounts'] ?? false;
+    hideDouyuReplay.v = json['hideDouyuReplay'] ?? false;
     realOnlinePlatforms.v = List<String>.from(json['realOnlinePlatforms'] ?? defaultRealOnlinePlatforms);
     _removeUnsupportedOnlinePlatforms();
     savedMenuIds.v = List<String>.from(json['savedMenuIds'] ?? HomeMenu.values.map((e) => e.id).toList());
@@ -169,6 +173,7 @@ class AppSettingsController extends GetxController {
       'showSplashPage': app['showSplashPage'] ?? true,
       'enableHighRefreshRate': app['enableHighRefreshRate'] ?? true,
       'preferRealOnlineCounts': app['preferRealOnlineCounts'] ?? false,
+      'hideDouyuReplay': app['hideDouyuReplay'] ?? false,
       'realOnlinePlatforms': normalizeRealOnlinePlatforms(
         List<String>.from(app['realOnlinePlatforms'] ?? defaultRealOnlinePlatforms),
       ),

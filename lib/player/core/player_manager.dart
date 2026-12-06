@@ -144,6 +144,9 @@ class PlayerManager {
   final RxBool isVerticalVideo = false.obs;
   final RxBool isInPip = false.obs;
   final RxBool isPipPreparing = false.obs;
+  /// 进小窗的第一阶段：控制栏/弹幕等浮层先在画面原位淡出（页面布局不变）。
+  /// 淡出结束才置 [isPipPreparing] 切紧凑布局并真正进入画中画。
+  final RxBool isPipEntering = false.obs;
   final RxBool isFloating = false.obs;
   final RxBool isHovered = false.obs;
   final RxInt videoFitIndex = 0.obs;
@@ -373,7 +376,7 @@ class PlayerManager {
       // Desktop player adapters do not all restore the per-room volume in
       // setDataSource. Apply it centrally so every engine starts consistently.
       if (PlatformUtils.isDesktop && room != null) {
-        await player.setVolume(room.getSavedVolume().clamp(0.0, 1.0));
+        await player.setVolume(room.getSavedVolume().clamp(0.0, SettingsService.to.player.maxVolume));
       }
       if (!_isSessionValid(mySessionId)) return;
 
@@ -521,7 +524,9 @@ class PlayerManager {
   Widget? get currentVideoWidget => _currentPlayer?.getVideoWidget();
 
   Future<void> setVolume(double volume) async {
-    final v = volume.clamp(0.0, 1.0);
+    // 上限跟随音量增强开关（默认 1.0，开启后 2.0；>1.0 的增益由 mpv
+    // af 链 alimiter 实现，见 MediaKitAdapter.setVolume）
+    final v = volume.clamp(0.0, SettingsService.to.player.maxVolume);
     // 副音轨接管音频时（桌面端走内核音量），音量调整作用在副音轨上，
     // 主播放器保持静音，这样音量滑块/静音快捷键仍是"调你现在听到的声音"。
     // 移动端的音量是系统媒体音量，两路天然一致，无需转发。
@@ -541,49 +546,90 @@ class PlayerManager {
 
   /// 副音轨结束：把原本的音量还给主播放器。
   Future<void> restoreMainVolume(double volume) async {
-    await _currentPlayer?.setVolume(volume.clamp(0.0, 1.0));
+    await _currentPlayer?.setVolume(volume.clamp(0.0, SettingsService.to.player.maxVolume));
   }
 
   void changeVideoFit(int index) => videoFitIndex.value = index;
 
-  Future<void> enablePip() async {
-    if (PlatformUtils.isAndroid) {
-      if (_pipTransitionInFlight) return;
-      _pipTransitionInFlight = true;
-      try {
-        final status = await floating.pipStatus;
-        if (status != PiPStatus.disabled) return;
+  /// 进小窗的浮层淡出时长：控制栏/弹幕先在画面原位淡出，随后系统再把画面
+  /// 滑进小窗，两段衔接成一次连续的收拢动画。
+  static const Duration pipEnterFadeDuration = Duration(milliseconds: 180);
 
-        // Android captures the Activity at the start of the PiP animation.
-        // Build the compact video-only surface first, then enter PiP after a
-        // rendered frame so Texture/PlatformView players do not show an app
-        // icon or a black placeholder while being reattached.
-        final sourceRectHint = _currentPipSourceRect();
-        isPipPreparing.value = true;
-        await SchedulerBinding.instance.endOfFrame;
-
-        final rational = isVerticalVideo.value ? const Rational.vertical() : const Rational.landscape();
-        final result = await floating.enable(ImmediatePiP(aspectRatio: rational, sourceRectHint: sourceRectHint));
-        if (result == PiPStatus.enabled) isInPip.value = true;
-      } finally {
-        isPipPreparing.value = false;
-        _pipTransitionInFlight = false;
+  /// 进入系统画中画，返回是否已进入。点击后分两段：浮层先淡出
+  /// [pipEnterFadeDuration]，再切紧凑布局交给系统过场——起点是一帧干净画面，
+  /// 控制栏不会被一起缩进小窗。
+  Future<bool> enablePip() async {
+    if (!PlatformUtils.isAndroid) return false;
+    if (_pipTransitionInFlight) return false;
+    _pipTransitionInFlight = true;
+    try {
+      final status = await floating.pipStatus;
+      if (status != PiPStatus.disabled) {
+        if (status == PiPStatus.unavailable) ToastUtil.show(i18n('pip_unavailable'));
+        return status == PiPStatus.enabled;
       }
+
+      isPipEntering.value = true;
+      await Future<void>.delayed(pipEnterFadeDuration);
+      // 淡出期间关房则放弃进入，标志在 finally 里统一复位
+      if (_disposed || _isClosing || _videoController == null) return false;
+
+      // Android captures the Activity at the start of the PiP animation.
+      // Build the compact video-only surface first, then enter PiP after a
+      // rendered frame so Texture/PlatformView players do not show an app
+      // icon or a black placeholder while being reattached.
+      final sourceRectHint = _currentPipSourceRect();
+      isPipPreparing.value = true;
+      await SchedulerBinding.instance.endOfFrame;
+
+      final rational = isVerticalVideo.value ? const Rational.vertical() : const Rational.landscape();
+      final result = await floating.enable(ImmediatePiP(aspectRatio: rational, sourceRectHint: sourceRectHint));
+      final entered = result == PiPStatus.enabled;
+      if (entered) {
+        isInPip.value = true;
+      } else {
+        ToastUtil.show(i18n('pip_unavailable'));
+      }
+      return entered;
+    } finally {
+      isPipPreparing.value = false;
+      isPipEntering.value = false;
+      _pipTransitionInFlight = false;
     }
   }
 
+  /// 系统过场的起点矩形：视频控件矩形；默认 contain 适配且未双指缩放时收紧到
+  /// 画面内容矩形（排除黑边/竖屏模糊背景），起点与小窗同比例，系统动画就是
+  /// 纯粹的等比缩放 + 平移。
   math.Rectangle<int>? _currentPipSourceRect() {
     final context = _pipSourceKey.currentContext;
     final renderObject = context?.findRenderObject();
     if (renderObject is! RenderBox || !renderObject.hasSize) return null;
     final origin = renderObject.localToGlobal(Offset.zero);
     final ratio = View.of(context!).devicePixelRatio;
-    final left = (origin.dx * ratio).round();
-    final top = (origin.dy * ratio).round();
-    final width = (renderObject.size.width * ratio).round();
-    final height = (renderObject.size.height * ratio).round();
+    var bounds = origin & renderObject.size;
+    final fitList = SettingsService.to.player.videoFitArray;
+    final fitIndex = videoFitIndex.value;
+    if (fitIndex >= 0 && fitIndex < fitList.length && fitList[fitIndex] == BoxFit.contain && !isPinchZoomed) {
+      bounds = _containContentRect(bounds, currentVideoRatio);
+    }
+    final left = (bounds.left * ratio).round();
+    final top = (bounds.top * ratio).round();
+    final width = (bounds.width * ratio).round();
+    final height = (bounds.height * ratio).round();
     if (width <= 0 || height <= 0) return null;
     return math.Rectangle<int>(left, top, width, height);
+  }
+
+  /// [bounds] 内按 [videoRatio]（宽/高）contain 居中出的画面内容矩形。
+  static Rect _containContentRect(Rect bounds, double videoRatio) {
+    if (bounds.isEmpty || videoRatio <= 0) return bounds;
+    final fitHeight = bounds.width / videoRatio;
+    if (fitHeight <= bounds.height) {
+      return Rect.fromLTWH(bounds.left, bounds.top + (bounds.height - fitHeight) / 2, bounds.width, fitHeight);
+    }
+    final fitWidth = bounds.height * videoRatio;
+    return Rect.fromLTWH(bounds.left + (bounds.width - fitWidth) / 2, bounds.top, fitWidth, bounds.height);
   }
 
   Future<void> exitPip() async {

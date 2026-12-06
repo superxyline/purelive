@@ -3,6 +3,7 @@ import 'areas_grid_view.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:pure_live/common/index.dart';
 import 'package:pure_live/common/widgets/common_appbar_actions.dart';
+import 'package:pure_live/common/widgets/site_tab.dart';
 
 class AreasPage extends GetView<AreasController> {
   const AreasPage({super.key});
@@ -25,7 +26,16 @@ class AreasPage extends GetView<AreasController> {
               title: TabBar(
                 controller: controller.tabController,
                 isScrollable: true,
-                tabs: availableSitesList.map((e) => Tab(text: e.name)).toList(),
+                tabs: availableSitesList
+                    .map(
+                      (e) => Tab(
+                        child: SiteTab(
+                          siteId: e.id,
+                          child: Text(e.name, softWrap: false, overflow: TextOverflow.fade),
+                        ),
+                      ),
+                    )
+                    .toList(),
               ),
             ),
             body: TabBarView(

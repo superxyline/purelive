@@ -4,6 +4,7 @@ import 'popular_grid_view.dart';
 
 import 'package:pure_live/common/index.dart';
 import 'package:pure_live/common/widgets/common_appbar_actions.dart';
+import 'package:pure_live/common/widgets/site_tab.dart';
 
 class PopularPage extends GetView<PopularController> {
   const PopularPage({super.key});
@@ -34,11 +35,14 @@ class PopularPage extends GetView<PopularController> {
                     .entries
                     .map(
                       (e) => Tab(
-                        child: PlatformTab(
+                        child: SiteTab(
                           siteId: e.value.id,
-                          label: e.value.name,
-                          tabController: controller.tabController,
-                          index: e.key,
+                          child: PlatformTab(
+                            siteId: e.value.id,
+                            label: e.value.name,
+                            tabController: controller.tabController,
+                            index: e.key,
+                          ),
                         ),
                       ),
                     )

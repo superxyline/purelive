@@ -123,8 +123,13 @@ class _WebSearchPageState extends State<WebSearchPage> {
                 : InAppWebView(
               initialUrlRequest: URLRequest(url: WebUri(_requestUrl.toString())),
               initialSettings: InAppWebViewSettings(
-                userAgent:
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                // 安卓上必须用移动版 UA：桌面 UA 访问抖音搜索会被其中间层
+                // （kngx）直接 502，移动 UA 才正常渲染（Chrome 实测 200）。
+                userAgent: PlatformUtils.isMobile
+                    ? 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
+                        '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36'
+                    : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                        '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
                 useShouldOverrideUrlLoading: false,
                 javaScriptEnabled: true,
               ),

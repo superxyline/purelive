@@ -5,7 +5,32 @@ import 'package:pure_live/modules/live_play/controllers/player_state.dart';
 import 'package:pure_live/modules/live_play/widgets/video_player/video_controller.dart';
 import 'package:pure_live/modules/live_play/widgets/video_player/video_controller_panel.dart';
 import 'package:pure_live/player/core/live_audio_service.dart';
+import 'package:pure_live/player/core/player_manager.dart';
 import 'package:pure_live/player/utils/orientation_policy.dart';
+
+/// 进小窗前的浮层淡出：控制栏/弹幕先在画面原位淡出
+/// （PlayerManager.isPipEntering），淡出结束后系统才把画面滑进小窗，
+/// 两段衔接成一次连续的收拢动画。淡出期间不响应点击，避免连点。
+class _PipEnterFade extends StatelessWidget {
+  const _PipEnterFade({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final entering = GlobalPlayerService.instance.playerManager.isPipEntering.value;
+      return IgnorePointer(
+        ignoring: entering,
+        child: AnimatedOpacity(
+          opacity: entering ? 0 : 1,
+          duration: PlayerManager.pipEnterFadeDuration,
+          curve: Curves.easeOut,
+          child: child,
+        ),
+      );
+    });
+  }
+}
 
 /// 竖屏全屏的沉浸模糊背景：房间封面静态模糊 + 轻蒙层（不启动第二路播放器、不截视频帧）。
 class _AmbientBackdrop extends StatelessWidget {
@@ -68,7 +93,7 @@ class _VideoPlayerState extends State<VideoPlayer> with WidgetsBindingObserver {
         final video = GlobalPlayerService.instance.playerManager.getVideoWidget(
           SettingsService.to.player.videoFitIndex.v,
           fitList: SettingsService.to.player.videoFitArray,
-          controls: VideoControllerPanel(controller: controller),
+          controls: _PipEnterFade(child: VideoControllerPanel(controller: controller)),
         );
         // 竖屏全屏 + contain（默认适配）：上下留白用封面模糊填充
         //（上游 PortraitFullscreenDisplayMode.ambient，蒙层 45%→15% 的现观感）

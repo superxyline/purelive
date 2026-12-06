@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pure_live/common/index.dart';
+import 'package:pure_live/core/site/douyin/douyin_search.dart';
 
 import '../core/tv_theme.dart';
 import '../widgets/tv_widgets.dart';
@@ -76,6 +77,14 @@ class _TvSearchPageState extends State<TvSearchPage> {
       _results.clear();
       _results.addAll(list);
       _cardIndex = 0;
+    } on DouyinSearchLoginRequiredException {
+      // 抖音搜索 2026-12 起必须登录：空结果会让人以为房间不存在，给明确提示
+      _results.clear();
+      ToastUtil.show(i18n('douyin_search_need_login'));
+    } on DouyinSearchVerifyCheckException {
+      // 接口被风控校验拦截（缺签名）：抖音原生搜索拿不到数据
+      _results.clear();
+      ToastUtil.show(i18n('douyin_search_risk_blocked'));
     } catch (_) {
       _results.clear();
     } finally {

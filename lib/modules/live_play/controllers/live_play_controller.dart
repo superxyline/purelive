@@ -30,6 +30,7 @@ import 'package:pure_live/modules/live_play/controllers/timer_controller.dart';
 import 'package:pure_live/modules/live_play/controllers/player_controller.dart';
 import 'package:pure_live/modules/live_play/controllers/danmaku_controller.dart';
 import 'package:pure_live/modules/live_play/controllers/audio_companion_danmaku.dart';
+import 'package:pure_live/modules/live_play/controllers/douyin_web_line_fallback.dart';
 import 'package:pure_live/modules/live_play/widgets/video_player/video_controller.dart';
 import 'package:pure_live/player/utils/fullscreen.dart';
 import 'package:pure_live/tv/core/tv_device_service.dart';
@@ -59,6 +60,9 @@ class LivePlayController extends GetxController
   late final PlayerController playerController;
   /// 副音轨房间弹幕连接（副音轨激活时保活，由开关决定是否上屏）
   late final AudioCompanionDanmaku audioCompanionDanmaku;
+
+  /// 抖音游客最高档实际只有 720p 时，追加网页线路的兜底。
+  DouyinWebLineFallback? _douyinWebLine;
 
   final LocalInteractionController localInteractionController = Get.find<LocalInteractionController>();
 
@@ -199,6 +203,7 @@ class LivePlayController extends GetxController
     danmakuController = Get.put(DanmakuController(this), tag: 'danmaku-$_controllerTag');
     playerController = Get.put(PlayerController(this), tag: 'player-$_controllerTag');
     audioCompanionDanmaku = AudioCompanionDanmaku(this);
+    _douyinWebLine = DouyinWebLineFallback(this)..start();
 
     playerController.initSite(currentSite);
 
@@ -331,6 +336,7 @@ class LivePlayController extends GetxController
     bool? isCurrentRoomAudioOnly,
     bool? hasUseDefaultResolution,
   }) {
+    if (playUrls != null) _douyinWebLine?.onPlayUrlsChanged(playUrls);
     state.value = state.value.copyWith(
       player: state.value.player.copyWith(
         videoController: videoController,
@@ -1225,6 +1231,7 @@ class LivePlayController extends GetxController
   void onClose() {
     _ownerClosed = true;
     _roomLoadEpoch++;
+    _douyinWebLine?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _localGiftEffectTimer?.cancel();
     _fsSCTimer?.cancel();

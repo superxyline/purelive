@@ -36,6 +36,18 @@ class PlayerSettingsController extends GetxController {
   /// 音量均衡（mpv af loudnorm）：解决不同直播间音量忽大忽小
   final RxBool enableVolumeNormalization = hiveBool('enableVolumeNormalization', false);
 
+  /// 音量增强：开启后播放器音量上限从 100% 放宽到 200%。
+  /// 超过 100% 的增益由 mpv af 链的 alimiter 实现（level_in 放大 + 0dBFS 限幅防爆）。
+  /// mpv 的 volume 属性是三次方曲线（200% = 8 倍增益）直接放大必然硬削波，所以
+  /// volume 恒 ≤100%、超出部分挪进 af 滤镜链；Android 版 libmpv 只编译了
+  /// alimiter/loudnorm 等少数滤镜，没有 volume 滤镜（用它整条音频链会静音）。
+  /// 移动端系统音量无法突破 100%，超出部分以内核增益叠加。
+  final RxBool enableVolumeBoost = hiveBool('enableVolumeBoost', false);
+
+  /// 音量滑条/手势的可选上限（随音量增强开关变化）
+  double get maxVolume => enableVolumeBoost.v ? maxVolumeBoost : 1.0;
+  static const double maxVolumeBoost = 2.0;
+
   /// B站编码偏好：HEVC(H.265) 优先——同清晰度省约一半带宽，需设备硬解支持；
   /// 线路列表会按偏好把对应编码的流排到前面，可用线路切换手动选择
   final RxBool preferHEVC = hiveBool('preferHEVC', false);

@@ -134,8 +134,9 @@ class UpdateChecker {
     final cut = text.indexOf('\n---');
     if (cut > 0) text = text.substring(0, cut);
     final lines = text.split('\n');
-    // 首行通常是 "# Pure Live vX.Y.Z"，与弹窗标题重复，去掉
-    if (lines.isNotEmpty && RegExp(r'^#+\s*Pure Live').hasMatch(lines.first.trim())) {
+    // 首行通常是 "# Pure Live vX.Y.Z"（应用已更名，新说明可能写 专注直播 / Focus Live），
+    // 与弹窗标题重复，去掉
+    if (lines.isNotEmpty && RegExp(r'^#+\s*(Pure Live|专注直播|Focus Live)').hasMatch(lines.first.trim())) {
       lines.removeAt(0);
     }
     text = lines.join('\n');

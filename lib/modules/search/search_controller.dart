@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:pure_live/common/index.dart';
 import 'package:pure_live/common/utils/live_url_tool.dart';
+import 'package:pure_live/core/site/douyin/douyin_search.dart';
 import 'package:pure_live/modules/search/search_capability.dart';
 import 'package:pure_live/modules/search/search_ranking.dart';
 import 'package:pure_live/routes/app_navigation.dart';
@@ -16,6 +17,10 @@ class SearchController extends GetxController with GetSingleTickerProviderStateM
   final hasMore = false.obs;
   final searched = false.obs;
   final errorMessage = ''.obs;
+
+  /// 被风控拦截、原生搜索不可用、建议改用网页搜索的平台 id（目前只有抖音
+  /// verify_check）。空串表示没有这种情况。
+  final webSearchPlatformId = ''.obs;
   final includeOffline = true.obs;
   final sortMode = LiveSearchSortMode.smart.obs;
   final ScrollController scrollController = createPureLiveScrollController();
@@ -113,6 +118,7 @@ class SearchController extends GetxController with GetSingleTickerProviderStateM
     hasMore.v = false;
     searched.v = true;
     errorMessage.v = '';
+    webSearchPlatformId.v = '';
     _rawResults.clear();
     _hasMoreByPlatform.clear();
     results.clear();
@@ -194,6 +200,14 @@ class SearchController extends GetxController with GetSingleTickerProviderStateM
         try {
           final rooms = await site.liveSite.searchRooms(keyword, page: page, pageSize: 20);
           return _SiteSearchBatch(site: site, rooms: rooms);
+        } on DouyinSearchVerifyCheckException catch (error) {
+          debugPrint('Native search blocked by verify_check for ${site.id}: $error');
+          return _SiteSearchBatch(site: site, rooms: const [], failed: true, verifyBlocked: true);
+        } on DouyinSearchLoginRequiredException catch (error) {
+          // 抖音从 2026-12 起搜索必须登录：空列表会让人以为房间不存在，
+          // 这里单独标记，界面给出「去登录」提示而不是「没有结果」。
+          debugPrint('Native search requires login for ${site.id}: $error');
+          return _SiteSearchBatch(site: site, rooms: const [], failed: true, loginRequired: true);
         } catch (error) {
           debugPrint('Native search failed for ${site.id}: $error');
           return _SiteSearchBatch(site: site, rooms: const [], failed: true);
@@ -203,6 +217,8 @@ class SearchController extends GetxController with GetSingleTickerProviderStateM
     if (generation != _searchGeneration) return;
 
     final failures = <String>[];
+    final loginRequiredSites = <String>[];
+    final verifyBlockedSites = <String>[];
     for (final batch in batches) {
       final capability = LiveSearchCapabilities.forPlatform(batch.site.id);
       final beforeCount = _rawResults.length;
@@ -211,6 +227,11 @@ class SearchController extends GetxController with GetSingleTickerProviderStateM
       }
       final addedCount = _rawResults.length - beforeCount;
       if (batch.failed) failures.add(batch.site.name);
+      if (batch.loginRequired) loginRequiredSites.add(batch.site.name);
+      if (batch.verifyBlocked) {
+        verifyBlockedSites.add(batch.site.id);
+        webSearchPlatformId.v = batch.site.id;
+      }
       _hasMoreByPlatform[batch.site.id] =
           !batch.failed && capability.supportsPagination && batch.rooms.isNotEmpty && addedCount > 0;
     }
@@ -218,7 +239,13 @@ class SearchController extends GetxController with GetSingleTickerProviderStateM
     _applyFiltersAndSort();
     _currentPage = page;
     hasMore.v = selectedSites.any((site) => _hasMoreByPlatform[site.id] ?? false);
-    if (failures.isNotEmpty) {
+    if (verifyBlockedSites.isNotEmpty) {
+      // 风控拦截（缺签名）：原生接口拿不到数据，引导去网页搜索
+      errorMessage.v = i18n('douyin_search_risk_blocked');
+    } else if (loginRequiredSites.isNotEmpty) {
+      // 登录校验比「部分平台失败」更具体，优先展示
+      errorMessage.v = i18n('douyin_search_need_login');
+    } else if (failures.isNotEmpty) {
       errorMessage.v = i18n('search_partial_failure', args: {'sites': failures.join('、')});
     } else {
       errorMessage.v = '';
@@ -291,12 +318,26 @@ class SearchController extends GetxController with GetSingleTickerProviderStateM
     );
   }
 
-  Future<void> openWebSearch() async {
-    if (index.v == 0) {
+  Future<void> openWebSearch({String? platformId}) async {
+    // platformId 用于「全部」页签下的定向兜底（如抖音风控拦截时只搜抖音网页）。
+    // 未显式指定时，若本轮搜索有平台被风控拦截，就直接搜那个平台。
+    platformId ??= webSearchPlatformId.v.isEmpty ? null : webSearchPlatformId.v;
+    final sites = Sites().availableSites();
+    Site? site;
+    if (platformId != null) {
+      for (final candidate in sites) {
+        if (candidate.id == platformId) {
+          site = candidate;
+          break;
+        }
+      }
+    } else if (index.v != 0 && index.v <= sites.length) {
+      site = sites[index.v - 1];
+    }
+    if (site == null) {
       ToastUtil.show(i18n('select_platform_for_web_search'));
       return;
     }
-    final site = Sites().availableSites()[index.v - 1];
     final url = buildSearchUrl(site.id, searchController.text.trim());
     // 应用内 WebSearchPage：WebView 打开搜索页，识别到直播间链接可回跳应用内播放。
     // Linux 无 WebView 支持时回退外部浏览器。
@@ -383,9 +424,22 @@ class SearchController extends GetxController with GetSingleTickerProviderStateM
 }
 
 class _SiteSearchBatch {
-  const _SiteSearchBatch({required this.site, required this.rooms, this.failed = false});
+  const _SiteSearchBatch({
+    required this.site,
+    required this.rooms,
+    this.failed = false,
+    this.loginRequired = false,
+    this.verifyBlocked = false,
+  });
 
   final Site site;
   final List<LiveRoom> rooms;
   final bool failed;
+
+  /// 接口明确要求登录（如抖音 2483）：不是「没搜到」，要单独提示。
+  final bool loginRequired;
+
+  /// 接口被风控校验拦截（抖音 verify_check，缺签名）：原生搜索拿不到数据，
+  /// 只能引导用户走网页搜索。
+  final bool verifyBlocked;
 }

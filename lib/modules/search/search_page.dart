@@ -1,5 +1,6 @@
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:pure_live/common/index.dart';
+import 'package:pure_live/common/widgets/toolbar_scroll_to_top.dart';
 import 'package:pure_live/modules/search/search_ranking.dart';
 import 'package:pure_live/modules/search/search_controller.dart' as pure_live;
 
@@ -32,14 +33,21 @@ class SearchPage extends GetView<pure_live.SearchController> {
             controller.doSearch();
           },
         ),
-        bottom: TabBar(
-          controller: controller.tabController,
-          padding: EdgeInsets.zero,
-          tabs: [
-            Tab(text: i18n('site_all')),
-            ...Sites().availableSites().map((e) => Tab(text: e.name)),
-          ],
-          isScrollable: true,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(kTextTabBarHeight),
+          // 页签栏在工具栏外壳的监听范围之外，双击回顶部自己接。
+          child: DoubleTapToTop(
+            onDoubleTap: () => ToolBarScrollToTop.scrollToTop(context),
+            child: TabBar(
+              controller: controller.tabController,
+              padding: EdgeInsets.zero,
+              tabs: [
+                Tab(text: i18n('site_all')),
+                ...Sites().availableSites().map((e) => Tab(text: e.name)),
+              ],
+              isScrollable: true,
+            ),
+          ),
         ),
       ),
       body: Obx(() {
@@ -67,6 +75,9 @@ class SearchPage extends GetView<pure_live.SearchController> {
     }
     if (controller.results.isEmpty) {
       final filteredOffline = controller.hasFilteredOfflineResults;
+      // 有平台被风控拦截（抖音 verify_check）时，「全部」页签也要给出网页搜索出口，
+      // 否则用户只能干看着「没有找到直播间」。
+      final webSearchPlatform = controller.webSearchPlatformId.v;
       return AppStatusView(
         type: AppStatusType.empty,
         icon: Icons.search_off_rounded,
@@ -74,11 +85,15 @@ class SearchPage extends GetView<pure_live.SearchController> {
         subtitle: controller.errorMessage.v,
         buttonText: filteredOffline
             ? i18n('search_show_offline')
+            : webSearchPlatform.isNotEmpty
+            ? i18n('search_web_fallback')
             : controller.index.v == 0
             ? null
             : i18n('continue_web_search'),
         onButtonPressed: filteredOffline
             ? () => controller.setIncludeOffline(true)
+            : webSearchPlatform.isNotEmpty
+            ? () => controller.openWebSearch(platformId: webSearchPlatform)
             : controller.index.v == 0
             ? null
             : controller.openWebSearch,
@@ -96,6 +111,12 @@ class SearchPage extends GetView<pure_live.SearchController> {
               MaterialBanner(
                 content: Text(controller.errorMessage.v),
                 actions: [
+                  // 被风控拦截的平台（抖音）在「全部」页签也给出网页搜索出口
+                  if (controller.webSearchPlatformId.v.isNotEmpty)
+                    TextButton(
+                      onPressed: () => controller.openWebSearch(platformId: controller.webSearchPlatformId.v),
+                      child: Text(i18n('search_web_fallback')),
+                    ),
                   if (controller.index.v != 0)
                     TextButton(onPressed: controller.openWebSearch, child: Text(i18n('continue_web_search'))),
                   TextButton(

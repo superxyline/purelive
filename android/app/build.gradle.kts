@@ -50,7 +50,9 @@ extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
         targetSdk = 37
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["appLabel"] = "纯粹直播（纯净版）"
+        // 应用显示名走字符串资源：中文系统「专注直播」、英文系统「Focus Live」
+        // （res/values 与 values-en 的 AppName）；包名保持不变，老用户可覆盖升级。
+        manifestPlaceholders["appLabel"] = "@string/AppName"
         // ABI 打包策略（配合 gradle.properties 的 disable-abi-filtering=true）：
         // 默认仅 arm64-v8a。需要其它平台时用 -PtargetAbi 覆盖，
         // 并与 --target-platform 配套，例如：

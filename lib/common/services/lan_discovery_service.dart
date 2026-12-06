@@ -64,7 +64,7 @@ class LanDiscoveryService extends GetxService {
   /// 用 Completer 挂起 HTTP 响应直到用户选择。
   Future<bool> Function(LanPushRequest request)? confirmHandler;
 
-  String _deviceName = 'PureLive';
+  String _deviceName = '专注直播';
   String _deviceType = 'phone';
   String _subnetBroadcast = '';
   int _announceCount = 0;
@@ -112,7 +112,7 @@ class LanDiscoveryService extends GetxService {
     if (isRunning || _starting) return;
     _starting = true;
     _deviceType = deviceType ?? _detectDeviceType();
-    _deviceName = deviceName ?? 'PureLive ' + (_deviceType == 'tablet' ? '平板' : _deviceType == 'tv' ? '电视' : '手机');
+    _deviceName = deviceName ?? '专注直播 ' + (_deviceType == 'tablet' ? '平板' : _deviceType == 'tv' ? '电视' : '手机');
     // Android 16+ 局域网访问运行时权限：未授予时系统静默拒绝所有局域网
     // 连接（UDP/TCP 出入站全拦，ping 等 shell 流程不受限），必须在启动前
     // 申请一次；已授予则立即通过，未授予弹系统授权框。

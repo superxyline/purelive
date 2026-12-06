@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 
 import 'video_controller_panel.dart';
@@ -587,9 +588,12 @@ class VideoController with ChangeNotifier {
   Future<void> _restoreTempMute() async {
     if (!tempMuted.value) return;
     tempMuted.value = false;
-    // 移动端恢复内核 1.0（响度交回系统音量）；桌面端恢复房间保存音量
+    // 移动端恢复内核增益层（默认 1.0，音量增强时回到 boost 值；响度基准交回
+    // 系统音量）；桌面端恢复房间保存音量
     await _playerManager.setVolume(
-      PlatformHelper.isDesktop ? room.getSavedVolume().clamp(0.0, 1.0) : 1.0,
+      PlatformHelper.isDesktop
+          ? room.getSavedVolume().clamp(0.0, SettingsService.to.player.maxVolume)
+          : math.max(1.0, currentVolume.value),
     );
   }
 
@@ -616,11 +620,16 @@ class VideoController with ChangeNotifier {
   Future<void> setVolume(double value) async {
     // 用户主动调整音量（滑动手势等）：临时静音自动解除
     await _unmuteIfTempMuted();
-    final resolved = value.clamp(0.0, 1.0).toDouble();
+    // 上限跟随音量增强开关（默认 1.0，开启后 2.0）
+    final maxVolume = SettingsService.to.player.maxVolume;
+    final resolved = value.clamp(0.0, maxVolume).toDouble();
     if (PlatformHelper.isDesktop) {
       await _playerManager.setVolume(resolved);
     } else {
-      await _volumeController.setVolume(resolved);
+      // 移动端：系统媒体音量封顶 100%，超出部分叠加 mpv 内核增益（alimiter）；
+      // 内核平时恒 1.0（响度基准交回系统音量），boost 时才真正 >1
+      await _volumeController.setVolume(resolved.clamp(0.0, 1.0));
+      await _playerManager.setVolume(resolved > 1.0 ? resolved : 1.0);
     }
     currentVolume.value = resolved;
     await room.saveCurrentVolume(resolved);

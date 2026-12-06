@@ -21,9 +21,13 @@ class _TvSettingsRow {
   final String? group; // 分组标题（非选择行）
   final String? label;
   final VoidCallback? onOk;
+
+  /// ←/→ 步进调整（direction = -1 / +1）。为空的行走旧逻辑，左右键不响应。
+  /// 有限档位（如清晰度）用左右键比反复按 OK 循环一圈省事。
+  final void Function(int direction)? onShift;
   final String Function()? valueText;
 
-  const _TvSettingsRow({this.group, this.label, this.onOk, this.valueText});
+  const _TvSettingsRow({this.group, this.label, this.onOk, this.onShift, this.valueText});
 }
 
 class _TvSettingsPageState extends State<TvSettingsPage> {
@@ -76,6 +80,12 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
         label: '兼容模式（卡顿电视开启，重启生效）',
         valueText: () => player.playerCompatMode.v ? '开' : '关',
         onOk: () => player.playerCompatMode.v = !player.playerCompatMode.v,
+      ),
+      _TvSettingsRow(
+        label: '开播默认清晰度（开播自动选档）',
+        valueText: () => player.preferResolution.v,
+        onOk: () => _shiftQuality(1),
+        onShift: _shiftQuality,
       ),
       const _TvSettingsRow(group: '弹幕'),
       _TvSettingsRow(
@@ -173,6 +183,19 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
 
   bool _isSelectable(int i) => _rows[i].onOk != null;
 
+  /// 开播默认清晰度：候选档位是全局固定的一维表（原画 → 流畅），
+  /// 平台档名对不上时由开播逻辑按档位比例就近映射（手机端同一套逻辑）。
+  /// 电视也可能接 4G 路由 / 手机热点，那时取的是移动网络档位，而 TV 设置页
+  /// 够不到手机端的「移动网络首选清晰度」，所以两个键一起写，避免选了不生效。
+  void _shiftQuality(int direction) {
+    final player = SettingsService.to.player;
+    final list = PlayerConsts.resolutions;
+    final i = list.indexOf(player.preferResolution.v);
+    final next = list[((i < 0 ? 0 : i) + direction + list.length) % list.length];
+    player.changePreferResolution(next);
+    player.changePreferResolutionCellular(next);
+  }
+
   void _move(int delta) {
     var i = _index;
     for (var step = 0; step < _rows.length; step++) {
@@ -201,6 +224,15 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
         if (key == LogicalKeyboardKey.arrowDown) {
           _move(1);
           return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
+          final shift = _rows[_index].onShift;
+          if (shift != null) {
+            shift(key == LogicalKeyboardKey.arrowLeft ? -1 : 1);
+            setState(() {});
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
         }
         if (key == LogicalKeyboardKey.select ||
             key == LogicalKeyboardKey.enter ||
@@ -284,7 +316,7 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
                   },
                 ),
               ),
-              Text('按返回键回到主界面',
+              Text('↑↓ 选择 · OK 切换 · ←→ 调清晰度 · 返回键回主界面',
                   style: TextStyle(fontSize: context.tvSp(12), color: TvTheme.textSecondary)),
             ],
           ),

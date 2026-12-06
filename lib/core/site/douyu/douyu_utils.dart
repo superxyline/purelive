@@ -63,25 +63,26 @@ class DouyuUtils {
         _nonEmpty(value['enc_data']);
   }
 
-  static bool _isCachedEncryptionKeyUsable(int nowSeconds) {
+  static bool _isCachedEncryptionKeyUsable(int nowSeconds, {String? guestDid}) {
     final fetchedAt = _encKeyFetchedAtSeconds;
+    final expectedDid = guestDid ?? effectiveDeviceId();
     return fetchedAt != null &&
-        _encKeyDeviceId == effectiveDeviceId() &&
+        _encKeyDeviceId == expectedDid &&
         nowSeconds - fetchedAt < _maximumCacheAgeSeconds &&
         isEncryptionKeyUsable(_encKey, nowSeconds: nowSeconds);
   }
 
-  static Future<void> _encKeyUpdate({bool forceRefresh = false}) async {
+  static Future<void> _encKeyUpdate({bool forceRefresh = false, String? guestDid}) async {
     final nowSeconds = _nowSeconds();
-    if (!forceRefresh && _isCachedEncryptionKeyUsable(nowSeconds)) return;
+    if (!forceRefresh && _isCachedEncryptionKeyUsable(nowSeconds, guestDid: guestDid)) return;
 
     final activeRefresh = _encKeyRefresh;
     if (activeRefresh != null) {
       await activeRefresh;
-      if (_isCachedEncryptionKeyUsable(_nowSeconds())) return;
+      if (_isCachedEncryptionKeyUsable(_nowSeconds(), guestDid: guestDid)) return;
     }
 
-    final refresh = _fetchEncryptionKey();
+    final refresh = _fetchEncryptionKey(guestDid: guestDid);
     _encKeyRefresh = refresh;
     try {
       await refresh;
@@ -90,14 +91,14 @@ class DouyuUtils {
     }
   }
 
-  static Future<void> _fetchEncryptionKey() async {
+  static Future<void> _fetchEncryptionKey({String? guestDid}) async {
     // 加密描述符是按设备签发的：这里、签名 query、请求 Cookie 三处必须同一个
     // did，否则斗鱼边车会直接 403（且不带 API 错误码，很难排查）。
-    final did = effectiveDeviceId();
+    final did = guestDid ?? effectiveDeviceId();
     final response = await HttpClient.instance.getJson(
       _apiDouyuEnc,
       queryParameters: {'did': did},
-      header: requestHeaders(),
+      header: requestHeaders('', guestDid),
     );
     final rawData = response is Map ? response['data'] : null;
     if (rawData is! Map) {
@@ -118,7 +119,7 @@ class DouyuUtils {
     return List<String>.generate(32, (_) => source.nextInt(16).toRadixString(16)).join();
   }
 
-  static Map<String, String> requestHeaders([String roomId = '']) {
+  static Map<String, String> requestHeaders([String roomId = '', String? guestDid]) {
     final referer = roomId.isEmpty ? 'https://www.douyu.com/' : 'https://www.douyu.com/$roomId';
     return <String, String>{
       'accept': 'application/json, text/plain, */*',
@@ -126,9 +127,17 @@ class DouyuUtils {
       'origin': 'https://www.douyu.com',
       'referer': referer,
       'user-agent': userAgent,
-      'cookie': cookieHeader(),
+      'cookie': guestDid != null ? anonymousCookieHeader(guestDid) : cookieHeader(),
     };
   }
+
+  /// 游客兜底的请求 Cookie：只带设备号，账号会话字段一个都不带。
+  /// 登录态失效（令牌被吊销）时，斗鱼会把带旧令牌的请求当成「无效登录」，
+  /// 反而比纯游客更容易被拒；兜底时索性换成全新身份。
+  static String anonymousCookieHeader(String guestDid) => 'dy_did=$guestDid; acf_did=$guestDid';
+
+  /// 兜底用的游客设备号：每次重试都换新，避免沿用被服务端限流的旧身份。
+  static String newGuestDeviceId() => generateDeviceId();
 
   /// Keep the signer DID consistent with its request Cookie, while appending
   /// optional account session fields to Douyu request/playback headers.
@@ -160,11 +169,11 @@ class DouyuUtils {
     }
   }
 
-  static Map<String, String> playbackHeaders(String roomId) => <String, String>{
+  static Map<String, String> playbackHeaders(String roomId, [String? guestDid]) => <String, String>{
     'origin': 'https://www.douyu.com',
     'referer': 'https://www.douyu.com/$roomId',
     'user-agent': userAgent,
-    'cookie': cookieHeader(),
+    'cookie': guestDid != null ? anonymousCookieHeader(guestDid) : cookieHeader(),
   };
 
   /// Builds the form body from an already validated encryption descriptor.
@@ -207,15 +216,24 @@ class DouyuUtils {
     ).query;
   }
 
-  static Future<String> sign(String roomId, {int rate = -1, String cdn = '', bool forceRefresh = false}) async {
-    await _encKeyUpdate(forceRefresh: forceRefresh);
+  static Future<String> sign(
+    String roomId, {
+    int rate = -1,
+    String cdn = '',
+    bool forceRefresh = false,
+    String? guestDid,
+  }) async {
+    // guestDid 非空 = 游客兜底：完全不带账号会话字段，用独立设备号签名。
+    // 三处（Cookie / 签名 did / 加密描述符 did）都用同一个游客 did。
+    final did = guestDid ?? effectiveDeviceId();
+    await _encKeyUpdate(forceRefresh: forceRefresh, guestDid: guestDid);
     return buildSignedData(
       encryptionKey: _encKey,
       roomId: roomId,
       timestampSeconds: _nowSeconds(),
       rate: rate,
       cdn: cdn,
-      deviceId: effectiveDeviceId(),
+      deviceId: did,
     );
   }
 

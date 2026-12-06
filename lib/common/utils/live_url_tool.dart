@@ -69,7 +69,11 @@ class LiveUrlTool {
     if (realUrl.contains("www.douyin.com")) {
       realUrl = realUrl.split("?")[0].trimEndChar('/');
       Uri uri = Uri.parse(realUrl);
-      return [uri.pathSegments.last, Sites.douyinSite];
+      final last = uri.pathSegments.isEmpty ? '' : uri.pathSegments.last;
+      // 只有纯数字才是房间号：/search/<关键词>、/user/<id>、/video/<id> 都不是，
+      // 否则网页搜索页会把关键词当成房间号提示「打开直播间」。
+      if (RegExp(r'^\d{5,}$').hasMatch(last)) return [last, Sites.douyinSite];
+      return ["", Sites.douyinSite];
     }
     if (realUrl.contains("v.douyin.com")) {
       String id = await _getRealDouyinRoomId(realUrl);

@@ -7,7 +7,7 @@ import 'package:pure_live/common/services/settings/backup_controller.dart';
 
 import '../core/tv_theme.dart';
 
-/// TV 局域网设备互推页：列出广播发现的本网络内 PureLive 设备，
+/// TV 局域网设备互推页：列出广播发现的本网络内专注直播设备，
 /// 选中后按 OK 推送关注与登录态（对端确认后合并）。
 /// 键位：↑↓ 选设备，OK 推送，返回退出。
 class TvLanSyncPage extends StatefulWidget {
@@ -30,7 +30,7 @@ class _TvLanSyncPageState extends State<TvLanSyncPage> {
       // 按需启动：仅在本页打开期间进行设备发现与接收推送，退出即停止，
       // 平时不占任何 socket 与后台流量。
       if (!service.isRunning) {
-        unawaited(service.start(deviceName: 'PureLive 电视', deviceType: 'tv'));
+        unawaited(service.start(deviceName: '专注直播 电视', deviceType: 'tv'));
       }
       service.setActive(true);
       _peersSub = service.peers.listen((_) => mounted ? setState(() {}) : null);
@@ -116,7 +116,7 @@ class _TvLanSyncPageState extends State<TvLanSyncPage> {
               ),
               SizedBox(height: context.tvDp(6)),
               Text(
-                '同一 Wi-Fi 下运行 PureLive 的设备会自动出现在这里；选中后按 OK 推送本机的关注与登录态，对方确认后合并（已有的不重复）。\n注意：设备发现与接收推送仅在本页打开期间生效，退出本页即自动停止，不产生任何后台流量。',
+                '同一 Wi-Fi 下运行专注直播的设备会自动出现在这里；选中后按 OK 推送本机的关注与登录态，对方确认后合并（已有的不重复）。\n注意：设备发现与接收推送仅在本页打开期间生效，退出本页即自动停止，不产生任何后台流量。',
                 style: TextStyle(fontSize: context.tvSp(14), color: TvTheme.textSecondary, height: 1.6),
               ),
               SizedBox(height: context.tvDp(16)),

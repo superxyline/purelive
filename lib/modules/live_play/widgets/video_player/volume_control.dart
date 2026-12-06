@@ -188,16 +188,23 @@ class _OverlayVolumeControlState extends State<OverlayVolumeControl> {
                             bottom: 20,
                             child: Container(
                               width: 4,
-                              height: _volume * trackHeight,
-                              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(2)),
+                              // 音量增强开启时上限 2.0：进度按上限归一化显示
+                              height: (_volume / SettingsService.to.player.maxVolume).clamp(0.0, 1.0) * trackHeight,
+                              decoration: BoxDecoration(
+                                color: _volume > 1.0 ? Colors.orangeAccent : Colors.white,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
                             ),
                           ),
                           Positioned(
-                            bottom: 20 + (_volume * trackHeight) - 6,
+                            bottom: 20 + ((_volume / SettingsService.to.player.maxVolume).clamp(0.0, 1.0) * trackHeight) - 6,
                             child: Container(
                               width: 12,
                               height: 12,
-                              decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                              decoration: BoxDecoration(
+                                color: _volume > 1.0 ? Colors.orangeAccent : Colors.white,
+                                shape: BoxShape.circle,
+                              ),
                             ),
                           ),
                         ],
@@ -216,7 +223,8 @@ class _OverlayVolumeControlState extends State<OverlayVolumeControl> {
   void _handleVolumeDrag(DragUpdateDetails details, double trackHeight) {
     if (trackHeight <= 0) return;
     final deltaRatio = -details.delta.dy / trackHeight;
-    final newVolume = (_volume + deltaRatio).clamp(0.0, 1.0);
+    // 上限跟随音量增强开关（默认 1.0，开启后 2.0）
+    final newVolume = (_volume + deltaRatio).clamp(0.0, SettingsService.to.player.maxVolume);
     if (newVolume != _volume) {
       setState(() {
         _volume = newVolume;

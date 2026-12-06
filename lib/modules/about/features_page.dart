@@ -14,7 +14,7 @@ class FeaturesPage extends StatelessWidget {
     (icon: Remix.magic_line, title: '醒目留言', desc: 'B站 SuperChat 与虎牙醒目留言，卡片 + 全屏弹窗；主设置可一键关闭卡片，关闭后只在弹幕列表里按普通弹幕显示'),
     (icon: Remix.send_plane_line, title: '真实发送弹幕', desc: '登录 B站后可真实发送弹幕，不再只是本地回显'),
     (icon: Remix.layout_grid_line, title: '双开观看', desc: '副窗口同时观看两场直播，小窗可拖动缩放、点击互换主副'),
-    (icon: Remix.picture_in_picture_2_line, title: 'PiP 小窗弹幕', desc: '悬浮小窗播放时继续看弹幕，样式可自定义'),
+    (icon: Remix.picture_in_picture_2_line, title: 'PiP 小窗弹幕', desc: '全屏右上角一键收进小窗，悬浮小窗播放时继续看弹幕，样式可自定义'),
     (icon: Remix.gift_line, title: '全屏礼物卡片', desc: '全屏礼物卡片支持 8 方位锚点与透明度调节，同屏堆叠（手机 3 张 / 平板 7 张），可按直播间屏蔽'),
     (icon: Remix.emotion_line, title: '本地互动', desc: '本地用户资料、平台礼物、等级与经验经济体系，金豆无限制随便送'),
     (icon: Remix.shield_keyhole_line, title: '本地数据加密', desc: '设置与关注数据 AES + 系统密钥加密存储'),

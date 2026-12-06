@@ -56,6 +56,15 @@ class VideoSettingsPage extends GetView<SettingsService> {
                   },
                 ),
               ),
+            // buildSwitchTile 内部自带 Obx，外面不能再套一层：外层 Obx 观察不到
+            // 任何变量，GetX 会抛 "improper use of a GetX" —— release 包表现为整块
+            // 灰色 RenderErrorBox（debug 才是红屏）。
+            context.buildSwitchTile(
+              icon: Remix.volume_up_line,
+              title: i18n("volume_boost"),
+              subtitle: i18n("volume_boost_subtitle"),
+              value: SettingsService.to.player.enableVolumeBoost,
+            ),
           ]),
 
           const SizedBox(height: 20),

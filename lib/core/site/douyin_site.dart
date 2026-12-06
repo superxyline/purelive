@@ -11,6 +11,7 @@ import 'package:pure_live/core/interface/live_site.dart';
 import 'package:pure_live/core/common/convert_helper.dart';
 import 'package:pure_live/core/danmaku/douyin_danmaku.dart';
 import 'package:pure_live/core/site/douyin/douyin_search.dart';
+import 'package:pure_live/core/site/douyin/douyin_guest_ttwid.dart';
 import 'package:pure_live/core/interface/live_danmaku.dart';
 import 'package:pure_live/core/utils/douyin/douyin_utils.dart';
 import 'package:pure_live/core/utils/douyin/douyin_request_params.dart';
@@ -37,6 +38,36 @@ class DouyinSite implements LiveSite {
   /// 用户设置的 cookie
   static String cookie = "";
   static Future<String>? _anonymousCookieRequest;
+  /// [cookie] 是否为游客凭证（未登录时自动获取，会过期轮换）。
+  static bool _cookieIsAnonymous = false;
+  static DateTime? _anonymousCookieFetchedAt;
+  static DateTime? _anonymousCookieFailedAt;
+  static DateTime? _lastForcedRefreshAt;
+  /// 游客凭证的轮换周期；换新失败时旧凭证先顶一会儿，避免每个请求都去撞注册接口。
+  static const Duration _anonymousCookieTtl = Duration(hours: 6);
+  static const Duration _anonymousCookieRetryDelay = Duration(minutes: 1);
+
+  static bool get _anonymousCookieUsable {
+    if (!_cookieIsAnonymous) return false;
+    final now = DateTime.now();
+    final fetchedAt = _anonymousCookieFetchedAt;
+    if (fetchedAt != null && now.difference(fetchedAt) < _anonymousCookieTtl) return true;
+    final failedAt = _anonymousCookieFailedAt;
+    return failedAt != null && now.difference(failedAt) < _anonymousCookieRetryDelay;
+  }
+
+  /// 游客凭证疑似失效（接口报错）时调用：作废缓存，下一次请求前换新的。
+  /// 接口整体故障时每个失败请求都会走到这里，一分钟内只强制换一次。
+  static void invalidateAnonymousCookie() {
+    if (!_cookieIsAnonymous) return;
+    final now = DateTime.now();
+    final last = _lastForcedRefreshAt;
+    if (last != null && now.difference(last) < _anonymousCookieRetryDelay) return;
+    _lastForcedRefreshAt = now;
+    _anonymousCookieFetchedAt = null;
+    _anonymousCookieFailedAt = null;
+    DouyinGuestTtwid.invalidate();
+  }
 
   Map<String, dynamic> headers = {
     "Authority": kDefaultAuthority,
@@ -46,28 +77,49 @@ class DouyinSite implements LiveSite {
 
   Future<Map<String, dynamic>> getRequestHeaders() async {
     try {
-      if (cookie.isNotEmpty) {
+      final configuredCookie = SettingsService.to.cookieManager.douyinCookie.v;
+      if (configuredCookie.isNotEmpty) {
+        // 登录态以设置里的为准：用户可能在不重启 App 的情况下更新过 cookie，
+        // 静态缓存不能一直沿用旧值。
+        cookie = configuredCookie;
+        _cookieIsAnonymous = false;
+      } else if (_anonymousCookieUsable) {
         return {...headers, "cookie": cookie};
-      } else if (SettingsService.to.cookieManager.douyinCookie.v.isNotEmpty) {
-        cookie = SettingsService.to.cookieManager.douyinCookie.v;
-        return {...headers, "cookie": cookie};
+      } else {
+        final hadAnonymous = _cookieIsAnonymous;
+        if (!hadAnonymous) cookie = "";
+        final anonymousCookie = await (_anonymousCookieRequest ??= _fetchAnonymousCookie());
+        _anonymousCookieRequest = null;
+        if (anonymousCookie.isNotEmpty) {
+          cookie = anonymousCookie;
+          _cookieIsAnonymous = true;
+          _anonymousCookieFetchedAt = DateTime.now();
+          _anonymousCookieFailedAt = null;
+        } else if (hadAnonymous) {
+          _anonymousCookieFailedAt = DateTime.now();
+        }
       }
-
-      final anonymousCookie = await (_anonymousCookieRequest ??= _fetchAnonymousCookie());
-      _anonymousCookieRequest = null;
-      if (anonymousCookie.isNotEmpty) {
-        cookie = anonymousCookie;
+      if (cookie.isNotEmpty) {
         return {...headers, "cookie": cookie};
       }
       return Map<String, dynamic>.from(headers);
     } catch (e) {
       _anonymousCookieRequest = null;
       CoreLog.error(e);
-      return Map<String, dynamic>.from(headers);
+      if (_cookieIsAnonymous) _anonymousCookieFailedAt = DateTime.now();
+      return cookie.isNotEmpty ? {...headers, "cookie": cookie} : Map<String, dynamic>.from(headers);
     }
   }
 
+  /// 取游客 cookie：优先 ttwid 注册接口（不依赖页面结构），失败再从直播首页的
+  /// Set-Cookie 里收集。
   Future<String> _fetchAnonymousCookie() async {
+    final ttwid = await DouyinGuestTtwid.get(forceRefresh: true);
+    if (ttwid != null && ttwid.isNotEmpty) return ttwid;
+    return _fetchAnonymousCookieFromPage();
+  }
+
+  Future<String> _fetchAnonymousCookieFromPage() async {
     final response = await HttpClient.instance.get(
       'https://live.douyin.com/',
       queryParameters: const {'from_nav': '1'},
@@ -362,6 +414,15 @@ class DouyinSite implements LiveSite {
     } catch (e) {
       CoreLog.error(e);
     }
+    if (_cookieIsAnonymous) {
+      // 游客凭证可能已过期：换新的再试一次接口，仍失败才退回解析网页。
+      invalidateAnonymousCookie();
+      try {
+        return await _getRoomDetailByWebRidApi(webRid, light: light);
+      } catch (e) {
+        CoreLog.error(e);
+      }
+    }
     return await _getRoomDetailByWebRidHtml(webRid);
   }
 
@@ -557,6 +618,12 @@ class DouyinSite implements LiveSite {
   /// - [webRid] 直播间RID
   Future<Map> _getRoomDataByHtml(String webRid) async {
     var dyCookie = await _getWebCookie(webRid);
+    if (!dyCookie.contains('ttwid')) {
+      // 房间页的 HEAD 没下发 cookie（请求频繁时会出现）时，改用注册接口拿到的游客凭证：
+      // 完全不带 cookie 请求只会拿到「验证码中间页」。
+      await getRequestHeaders();
+      if (cookie.contains('ttwid=')) dyCookie = cookie;
+    }
     var result = await HttpClient.instance.getText(
       "https://live.douyin.com/$webRid",
       queryParameters: {},
@@ -568,11 +635,164 @@ class DouyinSite implements LiveSite {
       },
     );
 
-    var renderData = RegExp(r'\{\\"state\\":\{\\"appStore.*?\]\\n').firstMatch(result)?.group(0) ?? "";
-    var str = renderData.trim().replaceAll('\\"', '"').replaceAll(r"\\", r"\").replaceAll(']\\n', "");
+    final state = extractRoomStateFromHtml(result);
+    if (state == null) {
+      final captcha = result.contains('验证码中间页');
+      throw Exception('douyin room page has no state data${captcha ? ' (captcha page)' : ''}');
+    }
+    return state;
+  }
 
-    var renderDataJson = json.decode(str);
-    return renderDataJson["state"];
+  /// 从房间页 HTML 里取出状态数据（roomStore / userStore 所在的对象）。
+  ///
+  /// 页面有两种形态（2026-12 实测为后者）：
+  /// - 旧版：`{\"state\":{\"appStore\":...` 这段转义文本；
+  /// - 现行版：数据塞在 `self.__pace_f.push([1,"…"])` 的脚本字符串里，转义后的键名是
+  ///   `initialState`，下面才是 appStore / roomStore / userStore。
+  /// 验证码中间页等没有状态数据的页面返回 null。
+  @visibleForTesting
+  static Map? extractRoomStateFromHtml(String html) {
+    // 结尾的 `\n` 是脚本字符串里的字面量转义；兼容成真实换行的页面。
+    final legacy = RegExp(r'\{\\"state\\":\{\\"appStore.*?\](?:\\n|\n)').firstMatch(html)?.group(0) ?? "";
+    if (legacy.isNotEmpty) {
+      // 结尾是 `]` 加字面量 `\n`（脚本字符串里的转义换行）；顺带兼容只带 `]` 的情况。
+      var str = legacy.trim();
+      final tail = RegExp(r'\](?:\\n)?$').firstMatch(str);
+      if (tail != null) str = str.substring(0, tail.start);
+      try {
+        final state = (json.decode(str.replaceAll('\\"', '"').replaceAll(r"\\", r"\")) as Map)["state"];
+        if (state is Map) return state;
+      } catch (_) {
+        // 旧形态解析失败时继续按现行形态找
+      }
+    }
+
+    const escapedMarker = '\\"initialState\\":{';
+    const marker = '"initialState":{';
+    const push = 'self.__pace_f.push(';
+    var index = html.indexOf(escapedMarker);
+    while (index >= 0) {
+      final chunkStart = html.lastIndexOf(push, index);
+      final literalStart = chunkStart < 0 ? -1 : html.indexOf('"', chunkStart + push.length);
+      if (literalStart < 0 || literalStart > index) return null;
+      final literalEnd = _findJsStringEnd(html, literalStart + 1);
+      if (literalEnd < 0) return null;
+
+      final decoded = _unescapeJsString(html.substring(literalStart + 1, literalEnd));
+      final objectStart = decoded.indexOf(marker);
+      if (objectStart >= 0) {
+        final open = objectStart + marker.length - 1;
+        final close = _matchJsonObjectEnd(decoded, open);
+        if (close >= 0) {
+          try {
+            final state = json.decode(decoded.substring(open, close + 1));
+            if (state is Map) return state;
+          } catch (_) {
+            // 这一段不是完整 JSON（流式分片未到齐），继续找下一处
+          }
+        }
+      }
+      index = html.indexOf(escapedMarker, index + escapedMarker.length);
+    }
+    return null;
+  }
+
+  /// JS 字符串字面量的结束引号下标（跳过反斜杠转义）。
+  static int _findJsStringEnd(String text, int from) {
+    for (var i = from; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit == 0x5C) {
+        i++;
+      } else if (unit == 0x22) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// 还原 JS 字符串字面量里的转义。
+  static String _unescapeJsString(String text) {
+    if (!text.contains(r'\')) return text;
+    final buffer = StringBuffer();
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit != 0x5C || i + 1 >= text.length) {
+        buffer.writeCharCode(unit);
+        continue;
+      }
+      final next = text.codeUnitAt(i + 1);
+      switch (next) {
+        case 0x75: // \uXXXX
+          final hex = text.substring(i + 2, math.min(i + 6, text.length));
+          final code = int.tryParse(hex, radix: 16);
+          if (code != null) {
+            buffer.writeCharCode(code);
+            i += 5;
+          } else {
+            buffer.writeCharCode(next);
+            i++;
+          }
+        case 0x6E: // \n
+          buffer.write('\n');
+          i++;
+        case 0x74: // \t
+          buffer.write('\t');
+          i++;
+        case 0x72: // \r
+          buffer.write('\r');
+          i++;
+        default:
+          // \" \\ \/ \b \f 等：取反斜杠后的字符本身
+          buffer.writeCharCode(next);
+          i++;
+      }
+    }
+    return buffer.toString();
+  }
+
+  /// 从 [open]（`{`）起做带字符串识别的花括号匹配，返回配对的 `}` 下标。
+  static int _matchJsonObjectEnd(String text, int open) {
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var i = open; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (unit == 0x5C) {
+          escaped = true;
+        } else if (unit == 0x22) {
+          inString = false;
+        }
+        continue;
+      }
+      if (unit == 0x22) {
+        inString = true;
+      } else if (unit == 0x7B) {
+        depth++;
+      } else if (unit == 0x7D && --depth == 0) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// 网页版取流地址（播放器兜底用）。
+  ///
+  /// 游客经接口拿到的最高档有时实际只有 720p，而房间页里的取流数据是另一套地址。
+  /// 这里解析房间页并返回最高档的全部地址；未开播、轮播或页面拿不到时返回空列表。
+  Future<List<String>> getWebPagePlayUrls(String webRid) async {
+    final state = await _getRoomDataByHtml(webRid);
+    final roomInfo = state["roomStore"]?["roomInfo"]?["room"];
+    if (roomInfo is! Map) return const [];
+    if ((asT<int?>(roomInfo["status"]) ?? 0) != 2 || roomInfo["videoLoop"] == 1) return const [];
+
+    final qualities = await getPlayQualites(
+      detail: LiveRoom(roomId: webRid, data: roomInfo["stream_url"], platform: Sites.douyinSite),
+    );
+    if (qualities.isEmpty) return const [];
+    return List<String>.from(qualities.first.data);
   }
 
   /// 通过webRid获取直播间Web信息

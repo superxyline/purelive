@@ -100,11 +100,16 @@ class DouyuSite implements LiveSite {
         avatar: item['av'].toString().isNotEmpty ? 'https://apic.douyucdn.cn/upload/${item['av']}_middle.jpg' : '',
         status: true,
         platform: Sites.douyuSite,
+        // rst=3 即轮播/回放（与 betard 的 videoLoop=1 对应，实测一致）
+        isRecord: _isReplayItem(item),
       );
       items.add(roomItem);
     }
     return items;
   }
+
+  /// 列表项是否为轮播/回放：接口字段 rst=3（实测与详情接口 videoLoop=1 一一对应）。
+  static bool _isReplayItem(dynamic item) => item is Map && item['rst']?.toString() == '3';
 
   @override
   Future<List<LivePlayQuality>> getPlayQualites({required LiveRoom detail}) async {
@@ -112,15 +117,32 @@ class DouyuSite implements LiveSite {
     // 登录快到期就先静默续期：否则过期后只表现为「原画被降成4M」，
     // 用户完全看不出是登录态的问题（见 DouyuUtils.sessionState）。
     await DouyuUtils.ensureFreshSession();
+    try {
+      return await _fetchPlayQualites(roomId);
+    } on DouyuPlayApiException catch (error) {
+      // 兜底：账号 cookie 失效（令牌被吊销）时，斗鱼会把带旧令牌的请求当
+      // 「无效登录」，整个取流接口直接报错——比纯游客还惨。这里丢掉所有账号
+      // 字段、换一个全新游客设备号再试一次：最高档会被服务端降档（匿名看不了
+      // 原画），但至少能播。
+      debugPrint('[douyu] qualities failed with account cookie ($error); retry as guest');
+      final guestDid = DouyuUtils.newGuestDeviceId();
+      final qualities = await _fetchPlayQualites(roomId, guestDid: guestDid);
+      _notifyGuestFallback();
+      return qualities;
+    }
+  }
+
+  /// 取全部档位。[guestDid] 非空时走游客链路（不带任何账号会话字段）。
+  Future<List<LivePlayQuality>> _fetchPlayQualites(String roomId, {String? guestDid}) async {
     // 与取流同链路：DouyuUtils 纯 Dart 签名 + getH5PlayV1（rate=-1 拿全档清晰度）。
     // 旧实现走老接口 getH5Play 且依赖从未赋值的 detail.data（表单里是字面量 "null"），
     // 接口报错后又无错误码校验，直接空指针 → 「读取视频信息失败」。
-    final args = await DouyuUtils.sign(roomId, rate: -1, cdn: '');
+    final args = await DouyuUtils.sign(roomId, rate: -1, cdn: '', guestDid: guestDid);
     final result = await HttpClient.instance.postJson(
       "https://www.douyu.com/lapi/live/getH5PlayV1/$roomId",
       data: args,
       formUrlEncoded: true,
-      header: DouyuUtils.requestHeaders(roomId),
+      header: DouyuUtils.requestHeaders(roomId, guestDid),
     );
     if (result is! Map) throw const DouyuPlayApiException('H5 play response is not an object');
     final errorCode = result['error'] ?? result['code'] ?? -1;
@@ -141,6 +163,9 @@ class DouyuSite implements LiveSite {
     for (var item in cdnList) {
       if (item is Map) cdns.add(item['cdn'].toString());
     }
+    // 匿名响应偶尔不给 cdnsWithName：空列表会让上层一条线路都试不到，
+    // 直接退化成「取不到播放地址」→ 这里补一条空 cdn（= 服务端默认线路）。
+    if (cdns.isEmpty) cdns = [''];
     // 如果cdn以scdn开头，将其放到最后
     cdns.sort((a, b) {
       if (a.startsWith("scdn") && !b.startsWith("scdn")) {
@@ -159,10 +184,32 @@ class DouyuSite implements LiveSite {
     return qualities;
   }
 
+  /// 游客兜底已启用：提示一次（5 分钟内不重复，避免换房/换线连着弹）。
+  static DateTime? _guestFallbackNotifiedAt;
+  void _notifyGuestFallback() {
+    final now = DateTime.now();
+    final last = _guestFallbackNotifiedAt;
+    if (last != null && now.difference(last) < const Duration(minutes: 5)) return;
+    _guestFallbackNotifiedAt = now;
+    ToastUtil.show(i18n('douyu_guest_fallback'));
+  }
+
   @override
   Future<List<String>> getPlayUrls({required LiveRoom detail, required LivePlayQuality quality}) async {
-    var data = quality.data as DouyuPlayData;
+    final data = quality.data as DouyuPlayData;
+    final urls = await _collectPlayUrls(detail.roomId!, data);
+    if (urls.isNotEmpty) return urls;
 
+    // 一条线路都没取到：多半是账号 cookie 已不被服务端接受。换全新游客身份
+    // 整轮重试一次——登录时能看原画，未登录至少能看（服务端会降档）。
+    debugPrint('[douyu] no playable url with account cookie (rate=${data.rate}); retry as guest');
+    final guestDid = DouyuUtils.newGuestDeviceId();
+    final guestUrls = await _collectPlayUrls(detail.roomId!, data, guestDid: guestDid);
+    if (guestUrls.isNotEmpty) _notifyGuestFallback();
+    return guestUrls;
+  }
+
+  Future<List<String>> _collectPlayUrls(String roomId, DouyuPlayData data, {String? guestDid}) async {
     // H5 响应带服务端实际确认的 rate（与请求可能不同，匿名时会被降档；
     // 且 rate 代码不是数值可排序的码率：0=原画1080P30、3=超清、2=高清）。
     // 按「实际档==请求档」分组前置，避免把降档转码流当原画播（上游 #853 审计同思路）。
@@ -171,7 +218,7 @@ class DouyuSite implements LiveSite {
     var alerted = false;
     for (var item in data.cdns) {
       try {
-        final r = await getPlayUrlDetail(detail.roomId!, data.rate, item);
+        final r = await getPlayUrlDetail(roomId, data.rate, item, guestDid: guestDid);
         if (r.url.isEmpty) continue;
         if (r.actualRate != null && r.actualRate == data.rate) {
           matched.add(r.url);
@@ -231,16 +278,29 @@ class DouyuSite implements LiveSite {
       (await getPlayUrlDetail(roomId, rate, cdn)).url;
 
   /// 带服务端实际确认档位的取流（actualRate 为 null 表示响应未给/非法，视为未知档）。
-  Future<({String url, int? actualRate})> getPlayUrlDetail(String roomId, int rate, String cdn) async {
+  Future<({String url, int? actualRate})> getPlayUrlDetail(
+    String roomId,
+    int rate,
+    String cdn, {
+    String? guestDid,
+  }) async {
     Object? lastError;
-    for (var attempt = 0; attempt < 2; attempt++) {
+    // 游客链路没有会话可续期，失败就是失败，交给上层换身份重试。
+    final maxAttempts = guestDid == null ? 2 : 1;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        final args = await DouyuUtils.sign(roomId, rate: rate, cdn: cdn, forceRefresh: attempt > 0);
+        final args = await DouyuUtils.sign(
+          roomId,
+          rate: rate,
+          cdn: cdn,
+          forceRefresh: attempt > 0,
+          guestDid: guestDid,
+        );
         final result = await HttpClient.instance.postJson(
           "https://www.douyu.com/lapi/live/getH5PlayV1/$roomId",
           data: args,
           formUrlEncoded: true,
-          header: DouyuUtils.requestHeaders(roomId),
+          header: DouyuUtils.requestHeaders(roomId, guestDid),
         );
         if (result is! Map) throw const DouyuPlayApiException('H5 play response is not an object');
         final errorCode = result['error'] ?? result['code'] ?? -1;
@@ -257,7 +317,7 @@ class DouyuSite implements LiveSite {
         return (url: parsePlayUrl(dataMap), actualRate: actualRate != null && actualRate >= 0 ? actualRate : null);
       } catch (e) {
         lastError = e;
-        if (attempt == 0) {
+        if (attempt == 0 && guestDid == null) {
           // 首次失败：可能只是登录态刚过期，强制续期一次再重试
           await DouyuUtils.ensureFreshSession(force: true);
           continue;
@@ -327,6 +387,7 @@ class DouyuSite implements LiveSite {
           platform: Sites.douyuSite,
           status: true,
           liveStatus: LiveStatus.live,
+          isRecord: _isReplayItem(item),
         );
         items.add(roomItem);
       }

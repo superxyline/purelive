@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:rxdart/rxdart.dart';
@@ -421,9 +422,9 @@ class MediaKitAdapter implements UnifiedPlayer {
       await native.setProperty('demuxer-max-bytes', (bufferMB * 2 * 1024 * 1024).toString());
       await native.setProperty('demuxer-max-back-bytes', '0');
 
-      // 音量均衡：拉平不同直播间之间与直播过程中的音量波动
-      final normalize = SettingsService.to.player.enableVolumeNormalization.v;
-      await native.setProperty('af', normalize ? 'loudnorm=I=-16:LRA=11:TP=-1.5' : '');
+      // 音量均衡 + 音量增强：统一走 _syncAf 组合（loudnorm / alimiter 共存），
+      // 这里只负责触发同步；boost 增益由 setVolume 维护
+      await _syncAf(_boostVolumeActive);
 
       // Anime4K 超分（纯音频模式无画面，跳过）
       final mode = SettingsService.to.player.superResolution.v;
@@ -578,9 +579,48 @@ class MediaKitAdapter implements UnifiedPlayer {
 
   @override
   Future<void> setVolume(double volume) async {
+    // mpv volume 属性恒 ≤100（三次方曲线直接 >100 必然硬削波）；
+    // >1.0 的增益挪进 af 链 alimiter（level_in 放大 + 0dBFS 限幅防爆）。
+    final boostVolume = volume > 1.0 + 1e-6 ? volume : null;
+    await _syncAf(boostVolume);
     final vol = (volume * 100).clamp(0.0, 100.0);
-
     await _player.setVolume(vol);
+  }
+
+  /// 当前 af 链上生效的 boost 增益音量（null = 无增益）。用于与音量均衡开关组合。
+  double? _boostVolumeActive;
+
+  /// 统一 af 写入点：音量均衡开关（loudnorm）与音量增强（alimiter）组合。
+  /// 值未变化时跳过——拖动音量时增益连续变化，重建滤镜链开销偏大。
+  Future<void> _syncAf(double? boostVolume) async {
+    final normalize = SettingsService.to.player.enableVolumeNormalization.v;
+    final parts = <String>[
+      if (normalize) 'loudnorm=I=-16:LRA=11:TP=-1.5',
+      if (boostVolume != null) _volumeBoostAf(boostVolume)!,
+    ];
+    final af = parts.join(',');
+    if (af == _currentAfValue) return;
+    _currentAfValue = af;
+    _boostVolumeActive = boostVolume;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.setProperty('af', af);
+    } catch (e) {
+      debugPrint('[MediaKit] set af($af) failed: $e');
+    }
+  }
+
+  String _currentAfValue = '';
+
+  /// [volume] > 1.0 时返回防削波的增益滤镜串，否则返回 null。
+  /// level=0 关闭 alimiter 的自动电平（不做归一化），limit=1 即 0dBFS。
+  /// 增益按 mpv 原三次方曲线换算（gain = v³），听感与原生音量一致只是不破音。
+  static String? _volumeBoostAf(double volume) {
+    if (volume <= 1.0) return null;
+    final db = (60 * math.log(volume) / math.ln10 * 2).round() / 2;
+    final gain = math.pow(10, db / 20).toDouble();
+    return 'alimiter=level_in=${gain.toStringAsFixed(3)}:limit=1:level=0';
   }
 
   /// 是否以纯音频模式初始化完成（副音轨复用时用来判断能否直接接着用）。

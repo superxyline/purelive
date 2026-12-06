@@ -67,7 +67,7 @@ class _TvAppState extends State<TvApp> {
     // （实测：home 参数被路由表架空）。这里只注册 TV 根 + M1 过渡页；
     // 手机版播放页依赖 MyApp 才初始化的播放服务链，TV 下不推（M2 做 TvPlayPage）。
     return GetMaterialApp(
-      title: '纯粹直播 TV',
+      title: '专注直播 TV',
       debugShowCheckedModeBanner: false,
       theme: TvTheme.themeData(),
       supportedLocales: context.supportedLocales,
