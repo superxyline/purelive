@@ -85,10 +85,6 @@ class AppInitializer {
       await MobileManager.initialize();
     }
 
-    if (PlatformUtils.isDesktopNotMac && instanceId.isEmpty) {
-      _setupLaunchAtStartupSafe();
-    }
-
     _isInitialized = true;
   }
 
@@ -106,14 +102,6 @@ class AppInitializer {
     ScreenBrightness().setAutoReset(false).catchError((e) {
       log('ScreenBrightness error: $e');
     });
-  }
-
-  Future<void> _setupLaunchAtStartupSafe() async {
-    try {
-      await SettingsService.to.startup.setupLaunchAtStartup();
-    } catch (e) {
-      log('Setup launch at startup failed: $e');
-    }
   }
 
   void _initSmartDialog() {

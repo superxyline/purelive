@@ -14,6 +14,20 @@ class TvDeviceService {
   /// 仅播放页注册；callback 为空时菜单键无动作。
   static void setMenuKeyHandler(void Function()? handler) => _menuKeyCallback = handler;
 
+  /// 接原生侧转发的菜单键（`MainActivity.onKeyDown` → invokeMethod('menuKey')）。
+  ///
+  /// KEYCODE_MENU 在 Flutter 里的逻辑键映射（contextMenu）并非所有遥控器都可靠，
+  /// 所以原生另开了一条直达通道。两条路径可能对同一次按压**都**命中，
+  /// 因此播放页必须把两者收敛到同一个去重入口，否则 UI 会「呼出后立刻又被收起」。
+  static void _bindMenuKeyChannel() {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'menuKey') {
+        _menuKeyCallback?.call();
+      }
+      return null;
+    });
+  }
+
   static bool get isTv {
     if (_cached != null) return _cached!;
     // 同步 getter 里取不到异步结果：先按 false 兜底，
@@ -24,6 +38,9 @@ class TvDeviceService {
   /// 在 main() 里 runApp 之前调用一次。
   /// 带重试：个别电视冷启动早期通道偶发不可达，误判 false 会落到手机 UI。
   static Future<void> init() async {
+    // 菜单键通道要尽早接好：播放页 initState 才注册 callback，但原生侧可能在
+    // 更早的时候就已经开始转发 KEYCODE_MENU。
+    _bindMenuKeyChannel();
     for (var attempt = 1; attempt <= 5; attempt++) {
       try {
         final result = await _channel.invokeMethod<bool>('isTv') ?? false;

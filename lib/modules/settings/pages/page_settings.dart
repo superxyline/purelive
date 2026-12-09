@@ -22,12 +22,6 @@ class PageSettingsPage extends GetView<SettingsService> {
               icon: Remix.list_settings_line,
             ),
             context.buildSwitchTile(
-              title: i18n('show_goto_button'),
-              subtitle: i18n('show_goto_button_subtitle'),
-              value: SettingsService.to.page.showGotoButton,
-              icon: Remix.skip_forward_mini_line,
-            ),
-            context.buildSwitchTile(
               title: i18n('show_scroll_to_top'),
               subtitle: i18n('show_scroll_to_top_subtitle'),
               value: SettingsService.to.page.showScrollToTopBtn,

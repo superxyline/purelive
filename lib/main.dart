@@ -16,6 +16,7 @@ import 'package:pure_live/modules/esports/esports_reminder_service.dart';
 import 'package:pure_live/domains/wallpaper/domain/background_controller.dart';
 import 'package:pure_live/common/services/share_intent_service.dart';
 import 'package:pure_live/tv/core/tv_device_service.dart';
+import 'package:pure_live/tv/core/tv_back_guard.dart';
 import 'package:pure_live/tv/tv_app.dart';
 
 /// 安卓返回键修复：MIUI 手势返回有时以按键事件（KEYCODE_BACK→goBack）形式
@@ -67,6 +68,10 @@ void main(List<String> args) async {
   // TV 命中则走独立 TV UI 树（手机路径零影响）
   if (PlatformUtils.isAndroid && TvDeviceService.isTv) {
     debugPrint('[main] -> runApp(TvApp)');
+    // 返回键去重：一次物理按压会同时产生「按键事件」与「平台 popRoute」两条
+    // 路径，页面只处理前者。守卫必须在 runApp 前注册，才能先于 WidgetsApp
+    // 的 didPopRoute 拿到 popRoute 机会。详见 TvBackGuard。
+    WidgetsBinding.instance.addObserver(TvPopRouteGuard());
     runApp(
       EasyLocalization(
         supportedLocales: const [Locale('en'), Locale('zh')],

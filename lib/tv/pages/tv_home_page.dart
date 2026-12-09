@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:pure_live/common/index.dart';
 import 'package:pure_live/common/services/settings/favorite_room_controller.dart';
 
+import '../core/tv_back_guard.dart';
 import '../core/tv_theme.dart';
 import '../widgets/tv_widgets.dart';
 import '../widgets/tv_room_card.dart';
@@ -17,7 +18,6 @@ import 'tv_room_loading_page.dart';
 import 'tv_search_page.dart';
 import '../core/tv_settings.dart';
 import 'tv_settings_page.dart';
-import 'tv_sync_page.dart';
 
 /// TV 壳（索引选择模型版）：
 ///
@@ -41,7 +41,6 @@ class _TvHomePageState extends State<TvHomePage> {
     (Icons.local_fire_department_rounded, '热门'),
     (Icons.grid_view_rounded, '分类'),
     (Icons.search_rounded, '搜索'),
-    (Icons.qr_code_scanner_rounded, '同步关注'),
     (Icons.settings_rounded, '设置'),
   ];
   int _menuIndex = 0;
@@ -313,6 +312,7 @@ class _TvHomePageState extends State<TvHomePage> {
       }
       if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape) {
         setState(() => _cardMenuOpen = false);
+        TvBackGuard.markKeyBack();
         return KeyEventResult.handled;
       }
       return KeyEventResult.handled;
@@ -366,6 +366,9 @@ class _TvHomePageState extends State<TvHomePage> {
     if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape) {
       // 主页返回 = 退出应用：2 秒内连按两次才退出到桌面（防误退）。
       // 双击判定在 _handleExitBack——PopScope 焦点兜底路径共用同一时间戳。
+      // 这里先打标记：同一次物理按压紧随其后的平台 popRoute 由全局守卫吞掉，
+      // 否则单按一次就会走到 PopScope 的「第二次」直接退桌面（详见 TvBackGuard）。
+      TvBackGuard.markKeyBack();
       _handleExitBack();
       return KeyEventResult.handled;
     }
@@ -472,14 +475,14 @@ class _TvHomePageState extends State<TvHomePage> {
     if (_gridController.hasClients) _gridController.jumpTo(0);
   }
 
-  /// 打开侧栏「页面型」菜单（分类 / 搜索 / 同步关注 / 设置），返回后刷新网格
+  /// 打开侧栏「页面型」菜单（分类 / 搜索 / 设置），返回后刷新网格
   void _openMenuPage(int index) {
     if (index < 2) return;
+    // 扫码同步已从侧栏挪进设置页（与局域网互推并列），侧栏只留 5 项。
     final pages = <Widget>[
       TvAreasPage(),
       TvSearchPage(),
-      TvSyncPage(onSynced: _onSynced),
-      TvSettingsPage(),
+      TvSettingsPage(onSynced: _onSynced),
     ];
     final pageIndex = index - 2;
     if (pageIndex < 0 || pageIndex >= pages.length) return;

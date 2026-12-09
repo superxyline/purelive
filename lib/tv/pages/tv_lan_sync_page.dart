@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:pure_live/common/index.dart';
 import 'package:pure_live/common/services/settings/backup_controller.dart';
 
+import '../core/tv_back_guard.dart';
 import '../core/tv_theme.dart';
 
 /// TV 局域网设备互推页：列出广播发现的本网络内专注直播设备，
@@ -59,6 +60,9 @@ class _TvLanSyncPageState extends State<TvLanSyncPage> {
     final peers = Get.isRegistered<LanDiscoveryService>() ? LanDiscoveryService.to.peers.toList() : <LanPeer>[];
 
     if (goBack) {
+      // 本页已消费按键路径的返回：让全局守卫吞掉紧随其后的平台 popRoute
+      // （否则同一次按压会把上一页也弹掉，详见 TvBackGuard）。
+      TvBackGuard.markKeyBack();
       Navigator.of(context).maybePop();
       return KeyEventResult.handled;
     }

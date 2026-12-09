@@ -4,6 +4,7 @@ import 'package:pure_live/common/index.dart';
 import 'package:pure_live/tv/core/tv_device_service.dart';
 import 'package:pure_live/core/site/huya_site.dart';
 import 'package:pure_live/core/site/bilibili_site.dart';
+import 'package:pure_live/core/site/douyu/douyu_utils.dart';
 import 'package:pure_live/model/live_play_quality.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:pure_live/player/utils/player_consts.dart';
@@ -75,6 +76,9 @@ class PlayerController extends GetxController {
   /// 手机 / 平板端提示登录态可能过期，去账号页重新登录。
   String _douyuLoginHint(String base) {
     if (currentRoom?.platform?.toLowerCase() != Sites.douyuSite) return base;
+    // 本地已经没有可用登录态（账号 cookie 失效/未同步）时，取流走的就是纯游客
+    // 链路——此时再提示「去登录」是误导（游客兜底已经跑过了，仍然失败）。
+    if (!DouyuUtils.hasUsableAccountSession) return base;
     final hint = TvDeviceService.isTv ? i18n('douyu_login_hint_tv') : i18n('douyu_login_expired_hint');
     return '$base' + '\n' + hint;
   }

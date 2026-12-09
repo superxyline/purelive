@@ -142,7 +142,8 @@ class DouyuUtils {
   /// Keep the signer DID consistent with its request Cookie, while appending
   /// optional account session fields to Douyu request/playback headers.
   static String cookieHeader({String? accountCookie}) {
-    final stored = accountCookie ?? _configuredAccountCookie();
+    // 不显式传 cookie 时只带「还能当登录用」的那份；失效的一律降级为纯游客。
+    final stored = accountCookie ?? usableAccountCookie();
     final normalized = normalizeAccountCookie(stored).replaceFirst(RegExp(r'^Cookie:\s*', caseSensitive: false), '');
     // did 与签名保持一致：账号 cookie 自带 dy_did 时沿用它，不覆盖
     final did = effectiveDeviceId(accountCookie: normalized);
@@ -168,6 +169,25 @@ class DouyuUtils {
       return '';
     }
   }
+
+  /// 真正能当登录用的账号 cookie。
+  ///
+  /// 斗鱼对「带着已失效令牌」的请求比对纯游客还严格：边车直接 403，
+  /// 而且取加密描述符那一步抛的是 FormatException / DioException，
+  /// 并不走 `DouyuPlayApiException` 通道——上层兜底根本接不到，
+  /// 表现就是电视端「读取视频信息失败 · 请先登录」。
+  ///
+  /// 所以这里把「没有会话令牌」和「已过期且无法续期」两种状态一律降级为
+  /// 纯游客（只带设备号），与手机/平板未登录时的行为完全一致。
+  static String usableAccountCookie() {
+    final stored = normalizeAccountCookie(_configuredAccountCookie());
+    if (stored.isEmpty) return '';
+    final state = sessionState(stored);
+    return state == DouyuSessionState.valid || state == DouyuSessionState.expiredRefreshable ? stored : '';
+  }
+
+  /// 当前是否持有可用登录态（站点层据此决定是否直接走游客链路）。
+  static bool get hasUsableAccountSession => usableAccountCookie().isNotEmpty;
 
   static Map<String, String> playbackHeaders(String roomId, [String? guestDid]) => <String, String>{
     'origin': 'https://www.douyu.com',
@@ -378,7 +398,7 @@ class DouyuUtils {
   /// 账号 cookie 自带 `dy_did` 时优先用它——用别的设备号签名，斗鱼会把有效登录
   /// 当成游客（表现就是「登录了却只有蓝光4M」）。进程随机 did 只作兜底。
   static String effectiveDeviceId({String? accountCookie}) {
-    final stored = accountCookie ?? _configuredAccountCookie();
+    final stored = accountCookie ?? usableAccountCookie();
     final did = cookieField(stored, deviceIdName);
     return did != null && did.isNotEmpty ? did : deviceId;
   }

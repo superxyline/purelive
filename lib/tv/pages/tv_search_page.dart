@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:pure_live/common/index.dart';
 import 'package:pure_live/core/site/douyin/douyin_search.dart';
 
+import '../core/tv_back_guard.dart';
 import '../core/tv_theme.dart';
 import '../widgets/tv_widgets.dart';
 import 'tv_play_page.dart';
@@ -128,6 +129,11 @@ class _TvSearchPageState extends State<TvSearchPage> {
       return KeyEventResult.ignored;
     }
     final goBack = key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape;
+    if (goBack) {
+      // 本页已消费按键路径的返回：让全局守卫吞掉紧随其后的平台 popRoute
+      // （否则同一次按压会把上一页也弹掉，详见 TvBackGuard）。
+      TvBackGuard.markKeyBack();
+    }
     final confirm = key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter ||

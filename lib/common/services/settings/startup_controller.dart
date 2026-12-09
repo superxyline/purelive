@@ -1,14 +1,15 @@
 import 'package:pure_live/get/get.dart';
 import 'package:pure_live/core/site/huya_site.dart';
-import 'package:pure_live/common/services/utils/hive_rx.dart';
 
+/// 启动期杂项。
+///
+/// 原「开机自启」开关（`enableStartUp`）对应的 `setupLaunchAtStartup()` 一直是
+/// 空实现、从未生效，2026-12-07 连同设置入口一并移除。这里只保留虎牙 UA 预热，
+/// 以及空的备份序列化壳——`startup` 段仍要存在于备份 JSON 里，老备份才能导入。
 class StartupController extends GetxController {
-  final RxBool enableStartUp = hiveBool('enableStartUp', true);
-
   @override
   void onInit() {
     super.onInit();
-    ever<bool>(enableStartUp, (_) => setupLaunchAtStartup());
     loadHuyaUa();
   }
 
@@ -16,31 +17,14 @@ class StartupController extends GetxController {
     HuyaSite().getHuYaUA();
   }
 
-  Future<void> setupLaunchAtStartup() async {}
-
-  void enableStartup() {
-    enableStartUp.v = true;
-  }
-
-  void disableStartup() {
-    enableStartUp.v = false;
-  }
-
-  void toggleStartup() {
-    enableStartUp.v = !enableStartUp.v;
-  }
-
   Map<String, dynamic> toJson() {
-    return {'enableStartUp': enableStartUp.v};
+    return {};
   }
 
-  void fromJson(Map<String, dynamic> json) {
-    enableStartUp.v = json['enableStartUp'] ?? true;
-  }
+  void fromJson(Map<String, dynamic> json) {}
 
   static Map<String, dynamic> extractConfig(Map<String, dynamic>? rootConfig) {
-    final startup = rootConfig?['startup'] as Map<String, dynamic>? ?? {};
-    return {'enableStartUp': startup['enableStartUp'] ?? true};
+    return {};
   }
 
   static Map<String, dynamic> mergeConfig(Map<String, dynamic> rootConfig, Map<String, dynamic> updateFields) {

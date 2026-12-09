@@ -119,11 +119,16 @@ class DouyuSite implements LiveSite {
     await DouyuUtils.ensureFreshSession();
     try {
       return await _fetchPlayQualites(roomId);
-    } on DouyuPlayApiException catch (error) {
+    } catch (error) {
       // 兜底：账号 cookie 失效（令牌被吊销）时，斗鱼会把带旧令牌的请求当
       // 「无效登录」，整个取流接口直接报错——比纯游客还惨。这里丢掉所有账号
       // 字段、换一个全新游客设备号再试一次：最高档会被服务端降档（匿名看不了
       // 原画），但至少能播。
+      //
+      // 注意必须 catch 全部异常而不是只 catch DouyuPlayApiException：签名阶段
+      // 取加密描述符失败（边车 403）抛的是 FormatException / DioException，
+      // 只按类型捕获会让整轮游客重试根本跑不到——电视端的表现就是
+      // 「读取视频信息失败 · 请先登录斗鱼」。
       debugPrint('[douyu] qualities failed with account cookie ($error); retry as guest');
       final guestDid = DouyuUtils.newGuestDeviceId();
       final qualities = await _fetchPlayQualites(roomId, guestDid: guestDid);
@@ -197,16 +202,25 @@ class DouyuSite implements LiveSite {
   @override
   Future<List<String>> getPlayUrls({required LiveRoom detail, required LivePlayQuality quality}) async {
     final data = quality.data as DouyuPlayData;
-    final urls = await _collectPlayUrls(detail.roomId!, data);
-    if (urls.isNotEmpty) return urls;
+    try {
+      final urls = await _collectPlayUrls(detail.roomId!, data);
+      if (urls.isNotEmpty) return urls;
+    } catch (error) {
+      debugPrint('[douyu] collect urls threw with account cookie ($error); retry as guest');
+    }
 
-    // 一条线路都没取到：多半是账号 cookie 已不被服务端接受。换全新游客身份
-    // 整轮重试一次——登录时能看原画，未登录至少能看（服务端会降档）。
+    // 一条线路都没取到（或整轮直接抛异常）：多半是账号 cookie 已不被服务端接受。
+    // 换全新游客身份整轮重试一次——登录时能看原画，未登录至少能看（服务端会降档）。
     debugPrint('[douyu] no playable url with account cookie (rate=${data.rate}); retry as guest');
     final guestDid = DouyuUtils.newGuestDeviceId();
-    final guestUrls = await _collectPlayUrls(detail.roomId!, data, guestDid: guestDid);
-    if (guestUrls.isNotEmpty) _notifyGuestFallback();
-    return guestUrls;
+    try {
+      final guestUrls = await _collectPlayUrls(detail.roomId!, data, guestDid: guestDid);
+      if (guestUrls.isNotEmpty) _notifyGuestFallback();
+      return guestUrls;
+    } catch (error) {
+      debugPrint('[douyu] guest url collection failed: $error');
+      return const <String>[];
+    }
   }
 
   Future<List<String>> _collectPlayUrls(String roomId, DouyuPlayData data, {String? guestDid}) async {
@@ -233,8 +247,10 @@ class DouyuSite implements LiveSite {
           }
           other.add(r.url);
         }
-      } on DouyuPlayApiException {
-        // 单条 CDN 失败继续试下一条（上游语义：只淘汰失败候选）
+      } catch (_) {
+        // 单条 CDN 失败继续试下一条（上游语义：只淘汰失败候选）。
+        // 必须捕获全部异常：签名/加密描述符阶段的异常类型与取流接口不同，
+        // 只 catch DouyuPlayApiException 会让整轮直接中断。
       }
     }
     return [...matched, ...other];
@@ -244,8 +260,8 @@ class DouyuSite implements LiveSite {
   /// 只在请求的是最高档（rate=0 原画）时提醒，避免用户主动选低清晰度时误报。
   void _alertIfLoginClamped(int requestedRate, int actualRate) {
     if (requestedRate != 0) return;
-    final cookie = SettingsService.to.cookieManager.douyuCookie.v.trim();
-    if (cookie.isEmpty) return;
+    // 已经没有可用登录态时本来就是游客链路，被降档是预期行为，不提醒。
+    if (!DouyuUtils.hasUsableAccountSession) return;
     QualityAlertService.to.reportClamped(
       platform: Sites.douyuSite,
       platformName: '斗鱼',

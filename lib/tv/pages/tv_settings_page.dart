@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'tv_lan_sync_page.dart';
+import 'tv_sync_page.dart';
 import 'package:flutter/services.dart';
 import 'package:pure_live/common/index.dart';
 import 'package:pure_live/player/utils/player_consts.dart';
 
+import '../core/tv_back_guard.dart';
 import '../core/tv_settings.dart';
 import '../core/tv_theme.dart';
 
@@ -11,7 +13,10 @@ import '../core/tv_theme.dart';
 /// 不照搬手机端的全部设置项——TV 只保留遥控可操作、有意义的子集。
 /// 索引选择模型：↑↓ 移动，OK 切换/循环，Back 退回主页。
 class TvSettingsPage extends StatefulWidget {
-  const TvSettingsPage({super.key});
+  const TvSettingsPage({super.key, this.onSynced});
+
+  /// 扫码同步成功后回调（宿主页刷新关注列表的开播状态）
+  final VoidCallback? onSynced;
 
   @override
   State<TvSettingsPage> createState() => _TvSettingsPageState();
@@ -146,6 +151,15 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
       ),
       const _TvSettingsRow(group: '同步（扫码 / 局域网互推）'),
       _TvSettingsRow(
+        label: '扫码同步手机关注（手机「备份 → 扫码推送」扫电视二维码）',
+        valueText: () => '',
+        onOk: () {
+          Navigator.of(Get.context!).push(
+            MaterialPageRoute(builder: (_) => TvSyncPage(onSynced: widget.onSynced)),
+          );
+        },
+      ),
+      _TvSettingsRow(
         label: '局域网设备互推（发现同网络设备，直接推送关注与登录态）',
         valueText: () => '',
         onOk: () {
@@ -243,6 +257,9 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
           return KeyEventResult.handled;
         }
         if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape) {
+          // 本页已消费按键路径的返回：让全局守卫吞掉紧随其后的平台 popRoute
+          // （否则同一次按压会把主页也一起弹掉，详见 TvBackGuard）。
+          TvBackGuard.markKeyBack();
           Navigator.of(context).maybePop();
           return KeyEventResult.handled;
         }

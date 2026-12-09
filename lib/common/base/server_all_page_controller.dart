@@ -11,6 +11,7 @@ abstract class ServerAllPageController<T> extends BasePageScrollAndStateBone<T> 
 
   @override
   Future<void> refreshData() async {
+    invalidateLoads();
     _rawAllData = null;
     currentPage = 1;
     await loadData();
@@ -20,7 +21,7 @@ abstract class ServerAllPageController<T> extends BasePageScrollAndStateBone<T> 
   Future<void> goToPage(int page) async {
     // 统一全量显示后无翻页概念；早退补 footer 复位以防历史调用方触发
     // "正在刷新"永转。
-    if (loadding.value || page < 1 || _rawAllData == null) {
+    if (hasLoadInFlight || loadding.value || page < 1 || _rawAllData == null) {
       finishRefreshControllers(IndicatorResult.noMore);
       return;
     }
@@ -37,34 +38,42 @@ abstract class ServerAllPageController<T> extends BasePageScrollAndStateBone<T> 
 
   @override
   Future<void> loadData() async {
-    if (loadding.value) return;
-
+    // 已有全量数据时直接本地重排、不走网络（areas/popular/wallpaper 都直接调
+    // loadData()，依赖这个语义）。
     if (_rawAllData != null) {
       processLocalPaging();
       return;
     }
 
-    final bool isNetworkSafe = await checkNetworkBeforeRequest();
-    if (!isNetworkSafe) {
-      finishRefreshControllers(IndicatorResult.fail);
-      return;
-    }
+    // 占位必须同步完成（见 beginLoad 注释）：否则两次紧挨着的 refreshData 会
+    // 并发各拉一遍全量数据，白白多一次请求。
+    if (!beginLoad()) return;
+    final int generation = loadGeneration;
+    loadding.value = true;
+    pageLoadding.value = true;
 
     try {
-      loadding.value = true;
+      final bool isNetworkSafe = await checkNetworkBeforeRequest();
+      if (isStaleLoad(generation)) return;
+      if (!isNetworkSafe) {
+        finishRefreshControllers(IndicatorResult.fail);
+        return;
+      }
+
       pageError.value = false;
       pageEmpty.value = false;
       notLogin.value = false;
-      pageLoadding.value = true;
 
-      _rawAllData = await fetchAllServerData();
+      final raw = await fetchAllServerData();
+      if (isStaleLoad(generation)) return;
+      _rawAllData = raw;
       processLocalPaging();
     } catch (e) {
+      if (isStaleLoad(generation)) return;
       handleError(e, showPageError: list.isEmpty);
       finishRefreshControllers(IndicatorResult.fail);
     } finally {
-      loadding.value = false;
-      pageLoadding.value = false;
+      endLoad(generation);
     }
   }
 

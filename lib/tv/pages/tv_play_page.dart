@@ -12,7 +12,9 @@ import 'package:pure_live/modules/live_play/widgets/video_player/video_controlle
 import 'package:pure_live/common/services/display_mode_service.dart';
 import 'package:qr_flutter/qr_flutter.dart' show QrVersions;
 
+import '../core/tv_back_guard.dart';
 import '../core/tv_device_service.dart';
+import '../core/tv_settings.dart';
 import '../core/tv_theme.dart';
 import '../widgets/tv_widgets.dart';
 
@@ -66,7 +68,7 @@ void tvReplacePlayRoute(LiveRoom newRoom, List<LiveRoom> rooms) {
 
 enum _TvZone { none, bar, panel }
 
-enum _TvPanel { playlist, quality, line, danmaku }
+enum _TvPanel { playlist, quality, line, danmaku, danmakuList }
 
 class _TvPlayPageState extends State<TvPlayPage> {
   late LiveRoom _currentRoom;
@@ -87,6 +89,10 @@ class _TvPlayPageState extends State<TvPlayPage> {
   DateTime _lastBackKeyAt = DateTime.fromMillisecondsSinceEpoch(0);
   /// 菜单键同理：重复触发会让 UI 呼出又立刻收起，用户以为 UI 还开着。
   DateTime _lastMenuKeyAt = DateTime.fromMillisecondsSinceEpoch(0);
+  /// UI 空闲计时器：控制栏/面板/信息卡可见时，任何一次按键都会续期，
+  /// 15 秒无操作整体收起（对齐手机端全屏控制条自动隐藏）。
+  Timer? _uiIdleTimer;
+  static const Duration _uiIdleTimeout = Duration(seconds: 15);
   final ScrollController _panelScroll = ScrollController();
 
   /// 底部控制栏条目索引
@@ -95,8 +101,9 @@ class _TvPlayPageState extends State<TvPlayPage> {
       _kLine = 2,
       _kFit = 3,
       _kDanmaku = 4,
-      _kRefresh = 5,
-      _kFollow = 6;
+      _kDanmakuSetting = 5,
+      _kRefresh = 6,
+      _kFollow = 7;
 
   LivePlayController get _ctrl => Get.find<LivePlayController>();
   LivePlayState get _state => _ctrl.state.value;
@@ -111,7 +118,7 @@ class _TvPlayPageState extends State<TvPlayPage> {
     _currentRoom = widget.room;
     TvPlayPage.lastRoom = _currentRoom;
     HardwareKeyboard.instance.addHandler(_globalKeyHandler);
-    TvDeviceService.setMenuKeyHandler(_toggleUi);
+    TvDeviceService.setMenuKeyHandler(_handleMenuKey);
     // 直播流一般只有 60 帧：TV 播放页期间锁定接近 60Hz（60Hz 电视无感，
     // 120Hz 盒子上高刷只会白耗电），退出播放页恢复系统最高刷新率。
     unawaited(DisplayModeService.setHighRefreshRate(false));
@@ -127,6 +134,7 @@ class _TvPlayPageState extends State<TvPlayPage> {
     _bannerTimer?.cancel();
     _infoTimer?.cancel();
     _channelTimer?.cancel();
+    _uiIdleTimer?.cancel();
     _panelScroll.dispose();
     // 退出播放页：先显式停掉播放器（声音立即停），再销毁控制器。
     // 换台（pushReplacement）时新控制器已换成新房间，身份不匹配则不删。
@@ -153,6 +161,29 @@ class _TvPlayPageState extends State<TvPlayPage> {
   }
 
   // ---------------------------------------------------------------------------
+  // UI 空闲自动隐藏（15 秒无操作）
+  // ---------------------------------------------------------------------------
+
+  /// 任何一次按键都续期；UI 本来就全隐藏时不挂计时器（避免无谓唤醒）。
+  void _touchUi() {
+    _uiIdleTimer?.cancel();
+    _uiIdleTimer = null;
+    if (_zone == _TvZone.none && !_showBar && !_showRoomInfo) return;
+    _uiIdleTimer = Timer(_uiIdleTimeout, _hideUiByIdle);
+  }
+
+  void _hideUiByIdle() {
+    _uiIdleTimer = null;
+    if (!mounted) return;
+    if (_zone == _TvZone.none && !_showBar && !_showRoomInfo) return;
+    setState(() {
+      _zone = _TvZone.none;
+      _showBar = false;
+      _showRoomInfo = false;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // 按键（全局 handler：注册早于播放页内部，必然先收到）
   // ---------------------------------------------------------------------------
 
@@ -170,17 +201,13 @@ class _TvPlayPageState extends State<TvPlayPage> {
         key == LogicalKeyboardKey.gameButtonA;
 
     try {
+      // 任何按键都续期 UI 空闲计时（15 秒无操作自动收起）。
+      _touchUi();
       // 菜单键：呼出/退出整个 UI（控制栏+面板）。
       // 与返回键同样存在「一次按压重复送入」的问题：第一次呼出、第二次又收起，
       // 用户以为 UI 还开着，再按返回就退出了——所以要一起防抖。
       if (key == LogicalKeyboardKey.contextMenu) {
-        final now = DateTime.now();
-        if (now.difference(_lastMenuKeyAt) < const Duration(milliseconds: 250)) {
-          return true;
-        }
-        _lastMenuKeyAt = now;
-        _toggleUi();
-        return true;
+        return _handleMenuKey();
       }
       if (confirm) return _onOk();
       if (key == LogicalKeyboardKey.arrowUp) return _onVertical(-1);
@@ -188,17 +215,13 @@ class _TvPlayPageState extends State<TvPlayPage> {
       if (key == LogicalKeyboardKey.arrowLeft) return _onLeft();
       if (key == LogicalKeyboardKey.arrowRight) return _onRight();
       if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape) {
-        // 防抖：同一物理按压在部分电视/遥控器上会重复送入 BACK 事件
-        // （goBack + escape 双发，或引擎重复派发）。第一次已收 UI，紧跟着的
-        // 第二次命中 _TvZone.none 分支会把页面整个 pop 掉——表现为「按一次
-        // 返回直接退到关注列表」。250ms 内的重复事件直接吞掉；用户刻意连按
-        // （间隔 >250ms）不受影响，仍可逐层退出。
-        final now = DateTime.now();
-        if (now.difference(_lastBackKeyAt) < const Duration(milliseconds: 250)) {
-          return true;
-        }
-        _lastBackKeyAt = now;
-        return _onBack();
+        // 真正的根治：一次物理按压除了按键事件，还会走一条完全独立的
+        // 「平台 popRoute」路径（onBackPressed → Navigator.maybePop），
+        // 它绕过本页的分级返回直接弹栈——旧代码的 250ms 防抖只挡按键事件，
+        // 所以「按一次退两层」一直存在。打标记让全局守卫吞掉那条 popRoute；
+        // 页面自己再走 PopScope(canPop:false) 把 popRoute 收敛到同一入口。
+        TvBackGuard.markKeyBack();
+        return _handleBack();
       }
     } catch (e) {
       debugPrint('[TvPlay] key handler error: $e');
@@ -262,6 +285,7 @@ class _TvPlayPageState extends State<TvPlayPage> {
         });
         return true;
       case _TvZone.panel:
+        if (_shiftPanel(-1)) return true;
         _closePanel();
         return true;
     }
@@ -278,6 +302,7 @@ class _TvPlayPageState extends State<TvPlayPage> {
         });
         return true;
       case _TvZone.panel:
+        if (_shiftPanel(1)) return true;
         _closePanel();
         return true;
     }
@@ -296,6 +321,35 @@ class _TvPlayPageState extends State<TvPlayPage> {
         _showBar = false;
       }
     });
+  }
+
+  /// 菜单键统一入口：两条路径共用——① Flutter 键映射（`contextMenu`）；
+  /// ② 原生 `MainActivity.onKeyDown` 直达通道（`TvDeviceService.setMenuKeyHandler`）。
+  ///
+  /// 两条路径可能对同一次物理按压都命中（部分遥控器 KEYCODE_MENU 既被 Flutter
+  /// 映射成 contextMenu，原生 onKeyDown 又转发一次），不去重的话第一次呼出 UI、
+  /// 第二次立刻收起，用户会以为菜单键失灵。所以这里统一 250ms 去重。
+  bool _handleMenuKey() {
+    if (!mounted) return true;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return true;
+    final now = DateTime.now();
+    if (now.difference(_lastMenuKeyAt) < const Duration(milliseconds: 250)) return true;
+    _lastMenuKeyAt = now;
+    _touchUi();
+    _toggleUi();
+    return true;
+  }
+
+  /// 返回键统一入口：按键事件（Focus/HardwareKeyboard）与平台 popRoute
+  /// （PopScope.onPopInvoked）两条路径共用，250ms 内的重复调用视为同一次按压。
+  /// 部分遥控器一次按压会重复送入 BACK（goBack + escape 双发 / 引擎重复派发），
+  /// 不去重的话第一次收 UI、第二次就把页面 pop 掉了。
+  bool _handleBack() {
+    final now = DateTime.now();
+    if (now.difference(_lastBackKeyAt) < const Duration(milliseconds: 250)) return true;
+    _lastBackKeyAt = now;
+    return _onBack();
   }
 
   bool _onBack() {
@@ -344,9 +398,14 @@ class _TvPlayPageState extends State<TvPlayPage> {
         break;
       case _kDanmaku:
         final dm = SettingsService.to.danmaku;
-        dm.enableDanmakuDisplay.v = !dm.enableDanmakuDisplay.v;
-        _showBanner(dm.enableDanmakuDisplay.v ? '弹幕已开启' : '弹幕已关闭');
+        final next = !dm.enableDanmakuDisplay.v;
+        dm.enableDanmakuDisplay.v = next;
+        _showBanner(next ? '弹幕已开启' : '弹幕已关闭');
+        if (next) _ensureDanmakuConnected();
         if (mounted) setState(() {});
+        break;
+      case _kDanmakuSetting:
+        _openPanel(_TvPanel.danmaku);
         break;
       case _kRefresh:
         _videoController?.refresh();
@@ -361,6 +420,17 @@ class _TvPlayPageState extends State<TvPlayPage> {
   String _fitName(int index) {
     final names = ['contain', 'fill', 'cover', '16:9', '4:3'];
     return index >= 0 && index < names.length ? names[index] : '$index';
+  }
+
+  /// 打开弹幕开关后确保弹幕连接真的建立。
+  ///
+  /// 进房时开关是关的话，LivePlayController 只在 enablePipDanmaku 也为真时
+  /// 才连弹幕；只翻开关本身不保证补连（设置项的 everAll worker 会补，但依赖
+  /// 房间详情已就绪）。这里显式兜一次，幂等——已连接时 connectRoom 直接返回。
+  void _ensureDanmakuConnected() {
+    final detail = _state.room.detail;
+    if (detail == null) return;
+    unawaited(_ctrl.danmakuController.connectRoom(detail));
   }
 
   void _toggleFollow() {
@@ -388,6 +458,8 @@ class _TvPlayPageState extends State<TvPlayPage> {
       case _TvPanel.line:
         return (_state.player.playUrls.isEmpty ? 1 : _state.player.playUrls.length);
       case _TvPanel.danmaku:
+        return _danmakuRows().length;
+      case _TvPanel.danmakuList:
         return 1;
     }
   }
@@ -412,6 +484,7 @@ class _TvPlayPageState extends State<TvPlayPage> {
       case _TvPanel.line:
         return _state.player.currentLineIndex;
       case _TvPanel.danmaku:
+      case _TvPanel.danmakuList:
         return 0;
     }
   }
@@ -447,8 +520,29 @@ class _TvPlayPageState extends State<TvPlayPage> {
         _closePanel();
         break;
       case _TvPanel.danmaku:
+        final rows = _danmakuRows();
+        if (_panelIndex < 0 || _panelIndex >= rows.length) return;
+        rows[_panelIndex].onOk?.call();
+        if (mounted) setState(() {});
+        break;
+      case _TvPanel.danmakuList:
+        // 列表页只读，OK 回到弹幕设置
+        _openPanel(_TvPanel.danmaku);
         break;
     }
+  }
+
+  /// 面板内的 ←/→：弹幕设置面板用它步进（字号/速度/透明度/区域/颜色），
+  /// 其余面板保持「左右键 = 关闭面板」。
+  bool _shiftPanel(int direction) {
+    if (_panel != _TvPanel.danmaku) return false;
+    final rows = _danmakuRows();
+    if (_panelIndex < 0 || _panelIndex >= rows.length) return false;
+    final shift = rows[_panelIndex].onShift;
+    if (shift == null) return false;
+    shift(direction);
+    if (mounted) setState(() {});
+    return true;
   }
 
   void _ensurePanelVisible() {
@@ -522,45 +616,56 @@ class _TvPlayPageState extends State<TvPlayPage> {
     // 键位处理只走全局 HardwareKeyboard handler（唯一入口）：
     // 若 Focus.onKeyEvent 也路由到 _globalKeyHandler，一次按键会触发两次
     // （全局 + 焦点链），表现为"索引跳两格/面板开了又关"。
-    return Focus(
-      autofocus: true,
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 全屏视频（含音频模式 UI）
-            ValueListenableBuilder<int>(
-              valueListenable: manager.videoFitIndex,
-              builder: (context, fitIndex, _) => manager.getVideoWidget(fitIndex, fitList: _fitList),
-            ),
-            // TV 弹幕飘屏（顶部 1/3 区域滚动）
-            const Positioned.fill(child: _TvDanmakuOverlay()),
-            // 顶部信息卡
-            if (_showRoomInfo) _buildInfoCard(context),
-            // 换台横幅
-            if (_banner.isNotEmpty)
-              Positioned(
-                top: context.tvDp(20),
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: Container(
-                    padding: EdgeInsets.symmetric(horizontal: context.tvDp(18), vertical: context.tvDp(8)),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(context.tvDp(999)),
-                      border: Border.all(color: TvTheme.focusColor.withValues(alpha: 0.5)),
+    //
+    // PopScope(canPop:false)：一次物理按压除了按键事件还会产生一条独立的
+    // 平台 popRoute，它会绕过本页的分级返回直接把播放页弹掉。这里把它收敛到
+    // 与按键同一条 _handleBack() 入口（内含 250ms 去重），全局 TvBackGuard
+    // 再吞掉已经被按键路径处理过的那一次。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (!didPop) _handleBack();
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 全屏视频（含音频模式 UI）
+              ValueListenableBuilder<int>(
+                valueListenable: manager.videoFitIndex,
+                builder: (context, fitIndex, _) => manager.getVideoWidget(fitIndex, fitList: _fitList),
+              ),
+              // TV 弹幕飘屏（顶部 1/3 区域滚动）
+              const Positioned.fill(child: _TvDanmakuOverlay()),
+              // 顶部信息卡
+              if (_showRoomInfo) _buildInfoCard(context),
+              // 换台横幅
+              if (_banner.isNotEmpty)
+                Positioned(
+                  top: context.tvDp(20),
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: Container(
+                      padding: EdgeInsets.symmetric(horizontal: context.tvDp(18), vertical: context.tvDp(8)),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(context.tvDp(999)),
+                        border: Border.all(color: TvTheme.focusColor.withValues(alpha: 0.5)),
+                      ),
+                      child: Text(_banner, style: TextStyle(fontSize: context.tvSp(16), color: Colors.white)),
                     ),
-                    child: Text(_banner, style: TextStyle(fontSize: context.tvSp(16), color: Colors.white)),
                   ),
                 ),
-              ),
-            // 右侧浮层面板
-            if (_zone == _TvZone.panel) _buildPanel(context),
-            // 底部控制栏
-            if (_showBar) _buildControlBar(context),
-          ],
+              // 右侧浮层面板
+              if (_zone == _TvZone.panel) _buildPanel(context),
+              // 底部控制栏
+              if (_showBar) _buildControlBar(context),
+            ],
+          ),
         ),
       ),
     );
@@ -631,7 +736,8 @@ class _TvPlayPageState extends State<TvPlayPage> {
       (Icons.high_quality_rounded, '清晰度'),
       (Icons.alt_route_rounded, '线路'),
       (Icons.aspect_ratio_rounded, '画面比例'),
-      (Icons.subtitles_rounded, '弹幕'),
+      (Icons.subtitles_rounded, SettingsService.to.danmaku.enableDanmakuDisplay.v ? '弹幕：开' : '弹幕：关'),
+      (Icons.tune_rounded, '弹幕设置'),
       (Icons.refresh_rounded, '刷新'),
       (Icons.favorite_rounded, _followed ? '取消关注' : '关注'),
     ];
@@ -673,7 +779,8 @@ class _TvPlayPageState extends State<TvPlayPage> {
       _TvPanel.playlist => '播放列表',
       _TvPanel.quality => '清晰度',
       _TvPanel.line => '线路',
-      _TvPanel.danmaku => '弹幕',
+      _TvPanel.danmaku => '弹幕设置',
+      _TvPanel.danmakuList => '弹幕列表',
     };
     return Positioned(
       top: context.tvDp(12),
@@ -713,6 +820,8 @@ class _TvPlayPageState extends State<TvPlayPage> {
       case _TvPanel.line:
         return _buildLineList(context);
       case _TvPanel.danmaku:
+        return _buildDanmakuSettings(context);
+      case _TvPanel.danmakuList:
         return _buildDanmakuList(context);
     }
   }
@@ -840,6 +949,102 @@ class _TvPlayPageState extends State<TvPlayPage> {
     );
   }
 
+  /// 弹幕设置面板的行模型。↑↓ 移动，OK 切换/下一档，←→ 步进。
+  /// 与 TV 设置页的弹幕分组同源（同一批 SettingsService 键），只是搬进直播间，
+  /// 免得调个弹幕速度还要退回设置页。
+  List<_TvDanmakuRow> _danmakuRows() {
+    final dm = SettingsService.to.danmaku;
+    const sizes = [14.0, 16.0, 18.0, 20.0, 22.0, 26.0, 30.0];
+    const speeds = [40.0, 80.0, 120.0, 180.0, 240.0, 320.0];
+    const speedNames = ['很慢', '慢', '正常', '快', '很快', '极快'];
+    const opacities = [0.3, 0.5, 0.7, 0.85, 1.0];
+    const areas = [0.25, 0.5, 0.75, 1.0];
+
+    void step(void Function(double) apply, double current, List<double> values, int direction) {
+      final i = values.indexOf(current);
+      apply(values[((i < 0 ? 0 : i) + direction + values.length) % values.length]);
+    }
+
+    return [
+      _TvDanmakuRow(
+        label: '显示弹幕',
+        value: () => dm.enableDanmakuDisplay.v ? '开' : '关',
+        onOk: () {
+          final next = !dm.enableDanmakuDisplay.v;
+          dm.enableDanmakuDisplay.v = next;
+          if (next) _ensureDanmakuConnected();
+        },
+      ),
+      _TvDanmakuRow(
+        label: '弹幕字号',
+        value: () => dm.danmakuFontSize.v.toStringAsFixed(0),
+        onShift: (d) => step((v) => dm.danmakuFontSize.v = v, dm.danmakuFontSize.v, sizes, d),
+        onOk: () => step((v) => dm.danmakuFontSize.v = v, dm.danmakuFontSize.v, sizes, 1),
+      ),
+      _TvDanmakuRow(
+        label: '弹幕速度',
+        value: () {
+          final i = speeds.indexOf(dm.danmakuSpeed.v);
+          return i >= 0 ? speedNames[i] : dm.danmakuSpeed.v.toStringAsFixed(0);
+        },
+        onShift: (d) => step((v) => dm.danmakuSpeed.v = v, dm.danmakuSpeed.v, speeds, d),
+        onOk: () => step((v) => dm.danmakuSpeed.v = v, dm.danmakuSpeed.v, speeds, 1),
+      ),
+      _TvDanmakuRow(
+        label: '不透明度',
+        value: () => '${(dm.danmakuOpacity.v * 100).toStringAsFixed(0)}%',
+        onShift: (d) => step((v) => dm.danmakuOpacity.v = v, dm.danmakuOpacity.v, opacities, d),
+        onOk: () => step((v) => dm.danmakuOpacity.v = v, dm.danmakuOpacity.v, opacities, 1),
+      ),
+      _TvDanmakuRow(
+        label: '显示区域',
+        value: () => '${(dm.danmakuArea.v * 100).toStringAsFixed(0)}%',
+        onShift: (d) => step((v) => dm.danmakuArea.v = v, dm.danmakuArea.v, areas, d),
+        onOk: () => step((v) => dm.danmakuArea.v = v, dm.danmakuArea.v, areas, 1),
+      ),
+      _TvDanmakuRow(
+        label: '弹幕颜色',
+        value: () => TvSettings.danmakuColorMode.v == 0 ? '平台原色' : '纯白',
+        onShift: (d) => TvSettings.danmakuColorMode.v = (TvSettings.danmakuColorMode.v + d) % 2,
+        onOk: () => TvSettings.danmakuColorMode.v = TvSettings.danmakuColorMode.v == 0 ? 1 : 0,
+      ),
+      _TvDanmakuRow(
+        label: '查看弹幕列表',
+        value: () => 'OK 进入',
+        onOk: () => _openPanel(_TvPanel.danmakuList),
+      ),
+    ];
+  }
+
+  Widget _buildDanmakuSettings(BuildContext context) {
+    final rows = _danmakuRows();
+    return ListView.builder(
+      controller: _panelScroll,
+      itemCount: rows.length,
+      itemBuilder: (context, index) {
+        final row = rows[index];
+        final active = index == _panelIndex;
+        return _panelRow(
+          active: active,
+          label: row.label,
+          subtitle: row.onShift != null ? '←→ 调整 · OK 下一档' : null,
+          onTap: () {
+            setState(() => _panelIndex = index);
+            _activatePanel();
+          },
+          trailing: Text(
+            row.value(),
+            style: TextStyle(
+              fontSize: context.tvSp(14),
+              fontWeight: FontWeight.w600,
+              color: active ? Colors.white : TvTheme.focusColor,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildDanmakuList(BuildContext context) {
     return Obx(() {
       final messages = _ctrl.danmakuMessages;
@@ -906,9 +1111,21 @@ class _BarItem extends StatelessWidget {
 }
 
 
-/// TV 弹幕飘屏：顶部 1/3 区域三条车道滚动。
-/// 消息源=LivePlayController.danmakuMessages（仅聊天类型）；
-/// 受"显示弹幕"开关控制；速度与手机端弹幕速度设置共用。
+/// 弹幕设置面板行（索引模型：↑↓ 移动，OK 切换/下一档，←→ 步进）
+class _TvDanmakuRow {
+  final String label;
+  final String Function() value;
+  final VoidCallback? onOk;
+  final void Function(int direction)? onShift;
+
+  const _TvDanmakuRow({required this.label, required this.value, this.onOk, this.onShift});
+}
+
+/// TV 弹幕飘屏：多车道横向滚动，铺满「显示区域」设定的高度。
+///
+/// 消息源 = LivePlayController.danmakuMessages（仅聊天类型）；
+/// 受「显示弹幕」开关控制；字号 / 速度 / 不透明度 / 区域与手机端共用同一批
+/// 设置键；颜色默认用平台原色（与手机端一致），可在弹幕设置面板改成纯白。
 class _TvDanmakuOverlay extends StatefulWidget {
   const _TvDanmakuOverlay();
 
@@ -922,26 +1139,33 @@ class _FlyingDanmaku {
   int lane = 0;
   double t = 0; // 0=右缘外 1=完全离开左缘
   double width = 0;
+  /// 测量宽度时用的字号；字号设置变了要重新量，否则左右位置会错位。
+  double measuredFontSize = -1;
 }
 
 class _TvDanmakuOverlayState extends State<_TvDanmakuOverlay> {
   final List<_FlyingDanmaku> _flying = [];
-  int _lastSeenCount = 0;
+  /// 已消费到的最后一条消息（按对象身份追踪，不用长度差——见 _resolveNewStart）。
+  LiveMessage? _lastTail;
   Timer? _ticker;
   Worker? _msgWorker;
-  // 动态车道：车道数随字号与屏幕高度自适应，铺满整屏
+  // 动态车道：车道数随字号与可用高度自适应
   int _laneCount = 6;
   double _laneH = 24;
   // 每车道最新一条弹幕（防重叠选道用）
   final List<_FlyingDanmaku?> _lastInLane = [];
   static const Duration _tick = Duration(milliseconds: 33);
+  /// 回溯寻找上次消费位置的上限。danmakuMessages 封顶 500 条，
+  /// 正常一个批次（32ms）远到不了这个量级。
+  static const int _maxBacktrack = 200;
 
   LivePlayController get _ctrl => Get.find<LivePlayController>();
 
   @override
   void initState() {
     super.initState();
-    _lastSeenCount = _ctrl.danmakuMessages.length;
+    final messages = _ctrl.danmakuMessages;
+    _lastTail = messages.isEmpty ? null : messages.last;
     // 消息监听只注册一次（不能放 build 里，否则每次重建叠加 worker）
     _msgWorker = ever(_ctrl.danmakuMessages, (_) => _onMessages());
     // ticker 按需启动：没有飞行中的弹幕时不跑（空闲时每秒 30 次的
@@ -962,16 +1186,22 @@ class _TvDanmakuOverlayState extends State<_TvDanmakuOverlay> {
     return context.tvSp(SettingsService.to.danmaku.danmakuFontSize.v);
   }
 
-  /// 用 TextPainter 精确测量一条弹幕的实际宽度（估算在长昵称/emoji 下偏差大）。
+  /// 用 TextPainter 精确测量一条弹幕的实际宽度（估算在 emoji / 宽字符下偏差大）。
+  /// TV 端弹幕只显示正文，不带昵称。
   double _measureWidth(LiveMessage m, double fontSize) {
     final painter = TextPainter(
-      text: TextSpan(
-        text: '${m.userName}：${m.message}',
-        style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w500),
-      ),
+      text: TextSpan(text: m.message, style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w500)),
       textDirection: TextDirection.ltr,
     )..layout();
     return painter.width;
+  }
+
+  double _itemWidth(_FlyingDanmaku item, double fontSize) {
+    if (item.measuredFontSize != fontSize || item.width <= 0) {
+      item.width = _measureWidth(item.message, fontSize);
+      item.measuredFontSize = fontSize;
+    }
+    return item.width;
   }
 
   /// 防重叠选道：优先选「车道尾右缘已完全让出新弹幕宽度」的车道（零重叠）；
@@ -1014,9 +1244,10 @@ class _TvDanmakuOverlayState extends State<_TvDanmakuOverlay> {
     }
     final speed = SettingsService.to.danmaku.danmakuSpeed.v.clamp(20, 400).toDouble() * 3;
     final w = MediaQuery.sizeOf(context).width;
+    final fontSize = _fontSize;
     final dt = _tick.inMilliseconds / 1000.0;
     for (final item in _flying) {
-      item.t += (speed * dt) / (w + item.width);
+      item.t += (speed * dt) / (w + _itemWidth(item, fontSize));
     }
     _flying.removeWhere((item) => item.t >= 1.0);
     // 全部飞完：停掉 ticker（最后一条在移除前一帧已滚出屏外左缘，无需再绘制）
@@ -1024,15 +1255,49 @@ class _TvDanmakuOverlayState extends State<_TvDanmakuOverlay> {
     if (mounted && _flying.isNotEmpty) setState(() {});
   }
 
+  /// 新消息的起始下标。
+  ///
+  /// 必须按对象身份回溯，不能用「长度差」：`LivePlayController` 把历史封顶在
+  /// 500 条（_maxDanmakuHistory），封顶后列表长度不再增长，长度差恒为 0——
+  /// 弹幕会永久停更。表现为「进房间时弹幕是关的，消息在后台攒满 500 条，
+  /// 之后用菜单打开开关一条都不显示」。
+  int _resolveNewStart(List<LiveMessage> messages) {
+    final tail = _lastTail;
+    // 首次 / 列表被清空后：只记游标，不补发历史（换房时避免一次性刷屏）。
+    if (tail == null) return messages.length;
+    final lowerBound = (messages.length - _maxBacktrack).clamp(0, messages.length);
+    for (var i = messages.length - 1; i >= lowerBound; i--) {
+      if (identical(messages[i], tail)) return i + 1;
+    }
+    // 找不到上次那条：列表被整体替换（换房 / 清空），按重置处理。
+    return messages.length;
+  }
+
   void _onMessages() {
+    if (!mounted) return;
     final messages = _ctrl.danmakuMessages;
-    if (messages.length < _lastSeenCount) {
-      _lastSeenCount = messages.length; // 历史被清（切房等），不补发
+    if (messages.isEmpty) {
+      _lastTail = null;
+      if (_flying.isNotEmpty) _flying.clear();
+      _stopTickerIfIdle();
       return;
     }
+
+    final start = _resolveNewStart(messages);
+    _lastTail = messages.last;
+    if (start >= messages.length) return;
+
+    if (!SettingsService.to.danmaku.enableDanmakuDisplay.v) {
+      // 关闭期间只推进游标：不入队、不启动 ticker（省电），
+      // 打开开关后从下一条开始正常上屏。
+      if (_flying.isNotEmpty) _flying.clear();
+      _stopTickerIfIdle();
+      return;
+    }
+
     final w = MediaQuery.sizeOf(context).width;
     final fontSize = _fontSize;
-    for (var i = _lastSeenCount; i < messages.length; i++) {
+    for (var i = start; i < messages.length; i++) {
       final m = messages[i];
       if (m.type != LiveMessageType.chat) continue;
       if (m.message.isEmpty) continue;
@@ -1042,14 +1307,14 @@ class _TvDanmakuOverlayState extends State<_TvDanmakuOverlay> {
         ..message = m
         ..lane = lane
         ..t = 0
-        ..width = width;
+        ..width = width
+        ..measuredFontSize = fontSize;
       if (lane >= _lastInLane.length) {
         _lastInLane.length = lane + 1;
       }
       _lastInLane[lane] = item;
       _flying.add(item);
     }
-    _lastSeenCount = messages.length;
     if (_flying.isNotEmpty) _startTicker();
   }
 
@@ -1063,27 +1328,24 @@ class _TvDanmakuOverlayState extends State<_TvDanmakuOverlay> {
   @override
   Widget build(BuildContext context) {
     return Obx(() {
-      final enabled = SettingsService.to.danmaku.enableDanmakuDisplay.v;
+      final dm = SettingsService.to.danmaku;
+      final enabled = dm.enableDanmakuDisplay.v;
       if (!enabled) {
         if (_flying.isNotEmpty) _flying.clear();
         _stopTickerIfIdle();
         return const SizedBox.shrink();
       }
       final fontSize = _fontSize;
-      final opacity = SettingsService.to.danmaku.danmakuOpacity.v.clamp(0.1, 1.0);
+      final opacity = dm.danmakuOpacity.v.clamp(0.1, 1.0);
+      final useOriginalColor = TvSettings.danmakuColorMode.v == 0;
       final w = MediaQuery.sizeOf(context).width;
       final h = MediaQuery.sizeOf(context).height;
-      // TV 端弹幕铺满整屏：车道高度随字号自适应，车道数随屏高动态（防重叠选道）
-      final overlayH = h - context.tvDp(16);
+      // 显示区域：与手机端 danmakuArea 同义（1.0 = 铺满整屏）。
+      final area = dm.danmakuArea.v.clamp(0.1, 1.0);
+      final overlayH = (h * area) - context.tvDp(16);
       final laneH = (fontSize * 1.5).clamp(20.0, double.infinity);
       _laneH = laneH;
-      _laneCount = (overlayH / laneH).floor().clamp(3, 20);
-      // 文本宽度用字数×字号估算（省去逐帧测量）
-      double itemLeft(_FlyingDanmaku item) {
-        final estWidth = (item.message.userName.length + item.message.message.length) * fontSize * 1.05;
-        item.width = estWidth;
-        return w - item.t * (w + estWidth);
-      }
+      _laneCount = (overlayH / laneH).floor().clamp(1, 20);
 
       return IgnorePointer(
         child: SizedBox(
@@ -1094,14 +1356,20 @@ class _TvDanmakuOverlayState extends State<_TvDanmakuOverlay> {
             children: [
               for (final item in _flying)
                 Positioned(
-                  left: itemLeft(item),
+                  left: w - item.t * (w + _itemWidth(item, fontSize)),
                   top: item.lane * _laneH,
                   child: Text(
-                    '${item.message.userName}：${item.message.message}',
+                    // TV 端只飘正文，不带昵称（与手机端全屏弹幕一致）。
+                    item.message.message,
                     maxLines: 1,
                     style: TextStyle(
                       fontSize: fontSize,
-                      color: Colors.white.withValues(alpha: opacity),
+                      fontWeight: FontWeight.w500,
+                      color: (useOriginalColor
+                              ? Color.fromARGB(
+                                  255, item.message.color.r, item.message.color.g, item.message.color.b)
+                              : Colors.white)
+                          .withValues(alpha: opacity),
                       shadows: const [
                         Shadow(blurRadius: 4, color: Colors.black, offset: Offset(1, 1)),
                       ],

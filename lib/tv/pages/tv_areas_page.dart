@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:pure_live/common/index.dart';
 import 'package:pure_live/model/live_category.dart';
 
+import '../core/tv_back_guard.dart';
 import '../core/tv_theme.dart';
 import '../core/tv_settings.dart';
 import '../widgets/tv_room_card.dart';
@@ -184,6 +185,9 @@ class _TvAreasPageState extends State<TvAreasPage> {
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape) {
+      // 本页已消费按键路径的返回：让全局守卫吞掉紧随其后的平台 popRoute，
+      // 否则同一次按压会把上一页也弹掉（详见 TvBackGuard）。
+      TvBackGuard.markKeyBack();
       if (_siteRowFocused) {
         setState(() => _siteRowFocused = false);
         return KeyEventResult.handled;

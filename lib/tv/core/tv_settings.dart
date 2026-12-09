@@ -7,4 +7,8 @@ class TvSettings {
 
   /// 主页网格列数（4/5/6）
   static final RxInt gridColumns = hiveInt('tvGridColumns', 4);
+
+  /// TV 弹幕颜色模式：0 = 平台原色（与手机端一致，弹幕自带颜色）、1 = 纯白。
+  /// TV 没有小窗，手机端的 pipDanmakuColor 够不到，所以单独存一份。
+  static final RxInt danmakuColorMode = hiveInt('tvDanmakuColorMode', 0);
 }

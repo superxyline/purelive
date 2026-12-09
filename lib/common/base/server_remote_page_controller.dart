@@ -15,6 +15,7 @@ abstract class ServerRemotePageController<T> extends BasePageScrollAndStateBone<
 
   @override
   Future<void> refreshData() async {
+    invalidateLoads();
     currentPage = 1;
     _virtualNetworkPage = 1;
     list.clear();
@@ -25,7 +26,7 @@ abstract class ServerRemotePageController<T> extends BasePageScrollAndStateBone<
   Future<void> goToPage(int page) async {
     // 统一追加模式后不再有外部翻页入口（loadMoreData 直接 currentPage++）。
     // 早退补 footer 复位以防历史调用方触发"正在刷新"永转。
-    if (loadding.value || page < 1) {
+    if (hasLoadInFlight || loadding.value || page < 1) {
       finishRefreshControllers(IndicatorResult.noMore);
       return;
     }
@@ -42,22 +43,28 @@ abstract class ServerRemotePageController<T> extends BasePageScrollAndStateBone<
 
   @override
   Future<void> loadData() async {
-    if (loadding.value) return;
-    totalCount.value = null;
-
-    final bool isNetworkSafe = await checkNetworkBeforeRequest();
-    if (!isNetworkSafe) {
-      finishRefreshControllers(IndicatorResult.fail);
-      return;
-    }
-
+    // 占位必须同步完成（见 beginLoad 注释）：loadding 标志若等 await 之后才置位，
+    // 两次紧挨着的 refreshData 会并发各拉一页，追加后第一页内容出现两次。
+    // 注意下方 `seen` 是在 try 开头对 list 做的快照，并发时两边看到的都是空列表，
+    // 去重同样救不了——所以必须从入口就串行化。
+    if (!beginLoad()) return;
+    final int generation = loadGeneration;
     final int previousPageSnapshot = currentPage;
+    loadding.value = true;
+    totalCount.value = null;
+    if (list.isEmpty) pageLoadding.value = true;
+
     try {
-      loadding.value = true;
+      final bool isNetworkSafe = await checkNetworkBeforeRequest();
+      if (isStaleLoad(generation)) return;
+      if (!isNetworkSafe) {
+        finishRefreshControllers(IndicatorResult.fail);
+        return;
+      }
+
       pageError.value = false;
       pageEmpty.value = false;
       notLogin.value = false;
-      if (list.isEmpty) pageLoadding.value = true;
 
       List<T> combinedResult = [];
       // 去重基准含已有列表（追加模式）：接口重复条目不再追加。
@@ -69,6 +76,8 @@ abstract class ServerRemotePageController<T> extends BasePageScrollAndStateBone<
       while (combinedResult.length < sizeToFetch && requestCount < 20 && noProgressCount < 2) {
         final int neededCount = sizeToFetch - combinedResult.length;
         final result = await fetchNetworkData(_virtualNetworkPage, neededCount);
+        // 拉取回来先判代次：过期的结果不能追加，也不能推进共享游标。
+        if (isStaleLoad(generation)) return;
         requestCount++;
         if (result.isEmpty) break;
 
@@ -93,12 +102,12 @@ abstract class ServerRemotePageController<T> extends BasePageScrollAndStateBone<
       pageEmpty.value = list.isEmpty;
       finishRefreshControllers(canLoadMore.value ? IndicatorResult.success : IndicatorResult.noMore);
     } catch (e) {
+      if (isStaleLoad(generation)) return;
       currentPage = previousPageSnapshot;
       handleError(e, showPageError: list.isEmpty);
       finishRefreshControllers(IndicatorResult.fail);
     } finally {
-      loadding.value = false;
-      pageLoadding.value = false;
+      endLoad(generation);
     }
   }
 }

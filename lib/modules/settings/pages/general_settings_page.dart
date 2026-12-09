@@ -132,31 +132,6 @@ class GeneralSettingsPage extends GetView<SettingsService> {
                 },
               );
             }),
-
-            if (PlatformUtils.isWindows) ...[
-              context.buildSwitchTile(
-                title: i18n("startup"),
-                subtitle: "",
-                value: SettingsService.to.startup.enableStartUp,
-                icon: Remix.windows_line,
-              ),
-              context.buildSwitchTile(
-                title: i18n("no_exit_confirm"),
-                subtitle: "",
-                value: SettingsService.to.exit.dontAskExit,
-                icon: Remix.error_warning_line,
-              ),
-              Obx(
-                () => context.buildTile(
-                  icon: Remix.logout_box_r_line,
-                  title: i18n("exit_action"),
-                  subtitle: SettingsService.to.exit.exitChoose.v == 'exit'
-                      ? i18n("exit_action_exit")
-                      : i18n("exit_action_minimize"),
-                  onTap: () => _showExitActionDialog(context),
-                ),
-              ),
-            ],
           ]),
           const SizedBox(height: 32),
         ],
@@ -252,43 +227,6 @@ class GeneralSettingsPage extends GetView<SettingsService> {
                 }).toList(),
               );
             }),
-          ],
-        );
-      },
-    );
-  }
-
-  void _showExitActionDialog(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return SimpleDialog(
-          title: Text(i18n('exit_action')),
-          children: [
-            Obx(
-              () => RadioGroup<String>(
-                groupValue: SettingsService.to.exit.exitChoose.v,
-                onChanged: (String? value) {
-                  if (value != null) {
-                    SettingsService.to.exit.exitChoose.v = value;
-                    Navigator.of(context).pop();
-                  }
-                },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    RadioListTile<String>(
-                      value: 'minimize',
-                      title: Text(i18n('exit_action_minimize')),
-                    ),
-                    RadioListTile<String>(
-                      value: 'exit',
-                      title: Text(i18n('exit_action_exit')),
-                    ),
-                  ],
-                ),
-              ),
-            ),
           ],
         );
       },

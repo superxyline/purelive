@@ -4,8 +4,6 @@ import 'package:stop_watch_timer/stop_watch_timer.dart';
 import 'package:pure_live/common/services/utils/hive_rx.dart';
 
 class ExitSettingsController extends GetxController {
-  final RxBool dontAskExit = hiveBool('dontAskExit', false);
-  final RxString exitChoose = hiveString('exitChoose', '');
   final RxInt autoShutDownTime = hiveInt('autoShutDownTime', 120);
   final RxBool enableAutoShutDownTime = hiveBool('enableAutoShutDownTime', false);
 
@@ -86,26 +84,14 @@ class ExitSettingsController extends GetxController {
     stopShutdownTimer();
   }
 
-  void setExitAction(String action) {
-    exitChoose.v = action;
-  }
-
-  void setDontAskExit(bool value) {
-    dontAskExit.v = value;
-  }
-
   Map<String, dynamic> toJson() {
     return {
-      'dontAskExit': dontAskExit.v,
-      'exitChoose': exitChoose.v,
       'autoShutDownTime': autoShutDownTime.v,
       'enableAutoShutDownTime': enableAutoShutDownTime.v,
     };
   }
 
   void fromJson(Map<String, dynamic> json) {
-    dontAskExit.v = json['dontAskExit'] ?? false;
-    exitChoose.v = json['exitChoose'] ?? '';
     autoShutDownTime.v = json['autoShutDownTime'] ?? 120;
     enableAutoShutDownTime.v = json['enableAutoShutDownTime'] ?? false;
   }
@@ -119,8 +105,6 @@ class ExitSettingsController extends GetxController {
   static Map<String, dynamic> extractConfig(Map<String, dynamic>? rootConfig) {
     final exit = rootConfig?['exit'] as Map<String, dynamic>? ?? {};
     return {
-      'dontAskExit': exit['dontAskExit'] ?? false,
-      'exitChoose': exit['exitChoose'] ?? '',
       'autoShutDownTime': exit['autoShutDownTime'] ?? 120,
       'enableAutoShutDownTime': exit['enableAutoShutDownTime'] ?? false,
     };

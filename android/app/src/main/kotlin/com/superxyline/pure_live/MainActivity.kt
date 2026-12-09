@@ -210,10 +210,17 @@ class MainActivity : AudioServiceActivity() {
     }
 
     /// TV 遥控菜单键：Android 层直接转发给 Dart（Flutter 对 KEYCODE_MENU 的
-    /// 逻辑键映射不可靠），由 TV 播放页决定呼出/退出 UI
+    /// 逻辑键映射不可靠），由 TV 播放页决定呼出/退出 UI。
+    ///
+    /// 注意：Android 的派发顺序是「window/FlutterView 先收，收不到才轮到
+    /// Activity.onKeyDown」，所以同一次按压可能两条路径都命中——Dart 侧
+    /// TvPlayPage._handleMenuKey 做了 250ms 去重兜住。这里只负责挡掉长按连发
+    /// （repeatCount > 0），避免按住时 UI 反复开合。
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            deviceTypeChannel?.invokeMethod("menuKey", null)
+            if (event == null || event.repeatCount == 0) {
+                deviceTypeChannel?.invokeMethod("menuKey", null)
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
