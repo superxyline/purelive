@@ -71,9 +71,14 @@ abstract class BasePageScrollAndStateBone<T> extends BaseController {
     if (_lastIsDesktop == isDesktop) return;
     _lastIsDesktop = isDesktop;
 
+    // 换算当前首项下标必须用【切换前】的页大小：原实现硬编码 20，
+    // 桌面从 20 切到 80 时首项下标算错，currentPage 跟着偏，跨断点后会
+    // 少显示或重复显示一整段。
+    final int previousPageSize = pageSize.value;
+
     if (isDesktop) {
       pageSize.value = SettingsService.to.page.defaultPageSize.v;
-      final int currentFirstItemIndex = (currentPage - 1) * 20;
+      final int currentFirstItemIndex = (currentPage - 1) * previousPageSize;
       currentPage = (currentFirstItemIndex ~/ pageSize.value) + 1;
       scheduleMicrotask(() => refreshData());
     } else {

@@ -26,6 +26,32 @@ enum DouyuSessionState {
   expired,
 }
 
+/// 续期过程中下发的单个长期 cookie，带作用域与有效期，用于逐跳决定是否回发。
+///
+/// 顶层私有类：Dart 不支持类内嵌套类声明。
+class _IssuedCookie {
+  const _IssuedCookie({
+    required this.name,
+    required this.value,
+    required this.domain,
+    required this.path,
+    required this.hostOnly,
+    this.expires,
+  });
+
+  final String name;
+  final String value;
+  final String domain;
+  final String path;
+  final bool hostOnly;
+  final DateTime? expires;
+
+  bool matches(Uri uri, DateTime now) =>
+      (uri.host == domain || (!hostOnly && uri.host.endsWith('.$domain'))) &&
+      (uri.path == path || uri.path.startsWith(path.endsWith('/') ? path : '$path/')) &&
+      expires?.isAfter(now) != false;
+}
+
 class DouyuUtils {
   static const String defaultDeviceId = '10000000000000000000000000001501';
   static const String _apiDouyuEnc = 'https://www.douyu.com/wgapi/livenc/liveweb/websec/getEncryption';
@@ -428,6 +454,34 @@ class DouyuUtils {
     return fields.entries.map((entry) => '${entry.key}=${entry.value}').join('; ');
   }
 
+  /// 续期允许访问的 host 白名单。
+  ///
+  /// LTP0 是长期凭据（能直接换出新的登录令牌），绝不能跟着重定向发到别处。
+  /// 原实现让 Dio 自动跟随重定向且不校验目标，等于把长期凭据交给任何
+  /// 能影响 Location 的一方。
+  static const Set<String> _renewalHosts = <String>{
+    'passport.douyu.com',
+    'www.douyu.com',
+    'm.douyu.com',
+    'douyu.com',
+  };
+
+  static const Set<int> _renewalRedirectStatus = <int>{301, 302, 303, 307, 308};
+
+  /// 手动逐跳上限：正常续期一跳就结束，留几跳余量即可。
+  static const int _maxRenewalHops = 6;
+
+  /// 续期链路上只携带的长期 cookie；必须跟踪服务端是否撤销了它们。
+  static const Set<String> _longTermCookieNames = <String>{longTermTokenName, deviceIdName};
+
+  /// cookie 值里不允许出现的字符（控制符、分隔符、非 ASCII）。
+  static final RegExp _invalidCookieValue = RegExp(r'[\x00-\x20\x7f-\uffff",;\\]');
+
+  /// 续期过程中下发的单个 cookie，带作用域与有效期，用于逐跳决定是否回发。
+  ///
+  /// 顶层私有类：Dart 不支持类内嵌套类声明。
+  /// 解析单行 Set-Cookie；只关心长期 cookie，其余原样交由 mergeSetCookieLines。
+
   /// 用 LTP0 续期，返回续期后的 cookie；无法续期/服务端没给新 cookie 时返回 null。
   static Future<String?> refreshSession({
     String? accountCookie,
@@ -445,6 +499,12 @@ class DouyuUtils {
 
     final resolvedDid = credentials.did!;
     final resolvedLongTerm = credentials.longTerm!;
+    // 凭据本身带非法字符时直接放弃：拼进 Cookie 头会注入额外字段。
+    if (_invalidCookieValue.hasMatch(resolvedDid) || _invalidCookieValue.hasMatch(resolvedLongTerm)) {
+      CoreLog.w('斗鱼登录续期放弃：长期凭据格式非法');
+      return null;
+    }
+
     final milliseconds = DateTime.now().millisecondsSinceEpoch.toString();
     final url = Uri.parse(_apiDouyuPassport).replace(
       queryParameters: <String, String>{
@@ -455,11 +515,24 @@ class DouyuUtils {
       },
     );
 
+    // 账号一致性基线：续期回来的必须是同一个账号，否则宁可退回游客。
+    final expectedUid = accountUid(stored);
+
     // 这个请求就是 LTP0 存在的意义：没有它 passport 只会当游客处理。
-    final setCookies = await _fetchSetCookies(url, <String, String>{
-      ...requestHeaders(),
-      'cookie': '$deviceIdName=$resolvedDid;$longTermTokenName=$resolvedLongTerm',
-    });
+    final List<String> setCookies;
+    try {
+      setCookies = await _fetchSetCookies(url, <String, String>{
+        ...requestHeaders(),
+        'cookie': '$deviceIdName=$resolvedDid;$longTermTokenName=$resolvedLongTerm',
+      }, initialLongTerm: <String, String>{
+        deviceIdName: resolvedDid,
+        longTermTokenName: resolvedLongTerm,
+      });
+    } catch (error) {
+      // 原始异常可能带着票据（跳转地址、请求头、响应体），只记类型不外泄内容。
+      CoreLog.w('斗鱼登录续期失败: ${error.runtimeType}');
+      return null;
+    }
 
     // 没有任何 Set-Cookie = 服务端没续期。这里必须保持无操作：
     // 记录一个续期时间会让快死的 cookie 又「看起来新鲜」七天。
@@ -469,8 +542,28 @@ class DouyuUtils {
     if (renewed.isEmpty) return null;
     if (sessionToken(renewed) == null) return null;
 
+    // 账号一致性：服务端明确撤销了长期凭据时，合并结果里已经没有 LTP0，
+    // 这属于正常下线，不算串号；其余情况必须同账号。
+    final renewedUid = accountUid(renewed);
+    if (expectedUid != null && renewedUid != null && expectedUid != renewedUid) {
+      CoreLog.w('斗鱼登录续期放弃：返回的账号与本地不一致');
+      return null;
+    }
+
     await _persistCookie(renewed, DateTime.now());
     return renewed;
+  }
+
+  /// 账号 uid：优先读 `acf_uid`，退而读会话令牌 JWT 里的 uid。
+  /// 读不到返回 null——调用方据此跳过一致性校验，不误伤手工粘贴的 cookie。
+  static String? accountUid(String cookie) {
+    final direct = _nonBlank(cookieField(cookie, 'acf_uid'));
+    if (direct != null) return direct;
+    final token = sessionToken(cookie);
+    if (token == null) return null;
+    final payload = decodeJwtPayload(token);
+    if (payload == null) return null;
+    return _nonBlank(payload['uid']?.toString()) ?? _nonBlank(payload['acf_uid']?.toString());
   }
 
   /// 需要时静默续期。永不抛出：续期失败最多是退回游客请求，比播放直接失败好。
@@ -488,18 +581,192 @@ class DouyuUtils {
       if (!force && !shouldRefreshSession(stored, savedAt: savedAt)) return;
       await refreshSession(accountCookie: stored, savedAt: savedAt, force: force, longTerm: longTerm, did: did);
     } catch (error) {
-      CoreLog.w('斗鱼登录续期失败: $error');
+      // 只记异常类型：原始 DioException 的 toString() 会带上跳转地址与请求头。
+      CoreLog.w('斗鱼登录续期失败: ${error.runtimeType}');
     }
   }
 
-  static Future<List<String>> _fetchSetCookies(Uri url, Map<String, String> headers) async {
-    final response = await HttpClient.instance.dio.get<dynamic>(
-      url.toString(),
-      options: Options(responseType: ResponseType.plain, headers: headers, validateStatus: (_) => true),
+  /// 手动逐跳取 Set-Cookie。
+  ///
+  /// 不让 Dio 自动跟随重定向：自动跟随会把 LTP0 原样发到 Location 指向的
+  /// 任意域。每跳都重新校验 scheme/host/端口/authority，并跟踪服务端对长期
+  /// cookie 的撤销（空值或已过期），撤销后不再回发。
+  static Future<List<String>> _fetchSetCookies(
+    Uri url,
+    Map<String, String> headers, {
+    required Map<String, String> initialLongTerm,
+  }) async {
+    final collected = <String>[];
+    final issued = <String, _IssuedCookie>{};
+    final revoked = <String>{};
+    var uri = url;
+
+    for (var hop = 0; hop < _maxRenewalHops; hop++) {
+      if (uri.scheme != 'https' ||
+          !_renewalHosts.contains(uri.host) ||
+          uri.authority.contains('@') ||
+          uri.port != 443) {
+        throw const FormatException('Douyu renewal returned an invalid redirect target');
+      }
+
+      final now = DateTime.now();
+      final cookieParts = <String>[];
+      for (final name in _longTermCookieNames) {
+        if (revoked.contains(name)) continue;
+        final replacement = issued[name];
+        if (replacement == null) {
+          final initial = initialLongTerm[name];
+          if (initial != null) cookieParts.add('$name=$initial');
+        } else if (replacement.matches(uri, now)) {
+          cookieParts.add('$name=${replacement.value}');
+        }
+      }
+
+      final response = await HttpClient.instance.dio.get<dynamic>(
+        uri.toString(),
+        options: Options(
+          responseType: ResponseType.plain,
+          headers: <String, String>{...headers, 'cookie': cookieParts.join('; ')},
+          followRedirects: false,
+          validateStatus: (status) =>
+              status != null && ((status >= 200 && status < 300) || _renewalRedirectStatus.contains(status)),
+        ),
+      );
+
+      final receivedAt = DateTime.now();
+      for (final raw in response.headers['set-cookie'] ?? const <String>[]) {
+        collected.add(raw);
+        final parsed = _parseSetCookie(raw, uri, receivedAt);
+        if (parsed == null) continue;
+        if (parsed.revoked) {
+          issued.remove(parsed.name);
+          revoked.add(parsed.name);
+        } else {
+          issued[parsed.name] = parsed.cookie!;
+          revoked.remove(parsed.name);
+        }
+      }
+
+      if (!_renewalRedirectStatus.contains(response.statusCode)) return collected;
+
+      final location = response.headers.value('location');
+      if (location == null || location.trim().isEmpty) return collected;
+      uri = uri.resolve(location.trim()).removeFragment();
+    }
+
+    throw const FormatException('Douyu renewal exceeded the redirect limit');
+  }
+
+  /// 解析单行 Set-Cookie；只关心长期 cookie，其余原样交由 mergeSetCookieLines。
+  static ({String name, _IssuedCookie? cookie, bool revoked})? _parseSetCookie(
+    String raw,
+    Uri uri,
+    DateTime receivedAt,
+  ) {
+    final segments = raw.split(';');
+    final pair = segments.first.trim();
+    final separator = pair.indexOf('=');
+    if (separator <= 0) return null;
+    final name = pair.substring(0, separator).trim();
+    if (name.isEmpty) return null;
+    final value = pair.substring(separator + 1).trim();
+    // 只对长期 cookie 做作用域/有效期跟踪；其它字段的语义不变。
+    if (!_longTermCookieNames.contains(name)) return null;
+
+    String? domain;
+    String? path;
+    int? maxAge;
+    DateTime? expires;
+    for (final segment in segments.skip(1)) {
+      final index = segment.indexOf('=');
+      final key = (index < 0 ? segment : segment.substring(0, index)).trim().toLowerCase();
+      final attribute = index < 0 ? '' : segment.substring(index + 1).trim();
+      switch (key) {
+        case 'domain':
+          domain = attribute.toLowerCase().replaceFirst(RegExp(r'^\.'), '');
+        case 'path':
+          path = attribute;
+        case 'max-age':
+          maxAge = int.tryParse(attribute);
+        case 'expires':
+          expires = _parseHttpDate(attribute);
+      }
+    }
+
+    // domain 必须仍在 douyu.com 族内，且与当前请求 host 匹配。
+    if (domain != null && domain.isNotEmpty) {
+      final inFamily = domain == 'douyu.com' || domain.endsWith('.douyu.com');
+      final matchesHost = uri.host == domain || uri.host.endsWith('.$domain');
+      if (!inFamily || !matchesHost) return null;
+    }
+
+    final expiry = maxAge == null ? expires : receivedAt.add(Duration(seconds: maxAge));
+    // 空值 / 已过期 = 服务端在撤销这个长期 cookie。
+    if (value.isEmpty || value == '""' || expiry?.isAfter(receivedAt) == false) {
+      return (name: name, cookie: null, revoked: true);
+    }
+    if (_invalidCookieValue.hasMatch(value)) {
+      throw const FormatException('Douyu renewal returned an invalid cookie value');
+    }
+
+    final requestPath = uri.path;
+    final lastSlash = requestPath.lastIndexOf('/');
+    return (
+      name: name,
+      cookie: _IssuedCookie(
+        name: name,
+        value: value,
+        domain: domain ?? uri.host,
+        path: path != null && path.startsWith('/')
+            ? path
+            : (lastSlash <= 0 ? '/' : requestPath.substring(0, lastSlash)),
+        hostOnly: domain == null,
+        expires: expiry,
+      ),
+      revoked: false,
     );
-    final raw = response.headers['set-cookie'];
-    if (raw == null) return const <String>[];
-    return List<String>.from(raw);
+  }
+
+  /// 解析 HTTP 日期（RFC 1123 / RFC 850 / asctime）。
+  ///
+  /// 不引入 `dart:io` 的 HttpDate：本文件在 Web 目标上也要能编译。
+  static DateTime? _parseHttpDate(String value) {
+    final text = value.trim();
+    if (text.isEmpty) return null;
+    final iso = DateTime.tryParse(text);
+    if (iso != null) return iso.toUtc();
+
+    const months = <String, int>{
+      'jan': 1,
+      'feb': 2,
+      'mar': 3,
+      'apr': 4,
+      'may': 5,
+      'jun': 6,
+      'jul': 7,
+      'aug': 8,
+      'sep': 9,
+      'oct': 10,
+      'nov': 11,
+      'dec': 12,
+    };
+    // "Wed, 21 Oct 2015 07:28:00 GMT" 与 "Wednesday, 21-Oct-15 07:28:00 GMT"
+    final match = RegExp(
+      r'^(?:[A-Za-z]+,?\s+)?(\d{1,2})[-\s]([A-Za-z]{3})[A-Za-z]*[-\s](\d{2,4})\s+(\d{1,2}):(\d{2}):(\d{2})',
+    ).firstMatch(text);
+    if (match == null) return null;
+    final month = months[match.group(2)!.toLowerCase()];
+    if (month == null) return null;
+    var year = int.parse(match.group(3)!);
+    if (year < 100) year += year < 70 ? 2000 : 1900;
+    return DateTime.utc(
+      year,
+      month,
+      int.parse(match.group(1)!),
+      int.parse(match.group(4)!),
+      int.parse(match.group(5)!),
+      int.parse(match.group(6)!),
+    );
   }
 
   static Future<void> _persistCookie(String cookie, DateTime savedAt) async {

@@ -101,8 +101,6 @@ class _AreaGridViewState extends State<AreaGridView> with TickerProviderStateMix
         customMobileBottomPadding: 85,
         customDesktopBottomPadding: 135,
         showScrollToTopBtn: SettingsService.to.page.showScrollToTopBtn.v,
-        showPageSizeSelector: SettingsService.to.page.showPageSizeSelector.v,
-        pageSizeOptions: SettingsService.to.page.pageSizeOptions,
         emptyBuilder: (context) => EmptyView(
           icon: Remix.apps_2_line,
           title: i18n("empty_areas_title"),
@@ -122,8 +120,6 @@ class _AreaGridViewState extends State<AreaGridView> with TickerProviderStateMix
           controller: widget.controller,
           enableRefresh: true,
           enableLoadMore: false,
-          showPageSizeSelector: false,
-          pageSizeOptions: SettingsService.to.page.pageSizeOptions,
           emptyBuilder: (context) => EmptyView(
             icon: Remix.apps_2_line,
             title: i18n("empty_areas_title"),
@@ -159,8 +155,6 @@ class _AreaGridViewState extends State<AreaGridView> with TickerProviderStateMix
                   customMobileBottomPadding: 85,
                   customDesktopBottomPadding: 135,
                   showScrollToTopBtn: SettingsService.to.page.showScrollToTopBtn.v,
-                  showPageSizeSelector: SettingsService.to.page.showPageSizeSelector.v,
-                  pageSizeOptions: SettingsService.to.page.pageSizeOptions,
                   emptyBuilder: (context) => EmptyView(
                     icon: Remix.apps_2_line,
                     title: i18n("empty_areas_title"),

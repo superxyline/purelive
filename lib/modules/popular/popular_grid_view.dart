@@ -23,8 +23,6 @@ class _PopularGridViewState extends State<PopularGridView> with AutomaticKeepAli
         return BasePageView<BasePageScrollAndStateBone<LiveRoom>, LiveRoom>(
           controller: controller,
           showScrollToTopBtn: SettingsService.to.page.showScrollToTopBtn.v,
-          pageSizeOptions: SettingsService.to.page.pageSizeOptions,
-          showPageSizeSelector: SettingsService.to.page.showPageSizeSelector.v,
           emptyBuilder: (c) => AppStatusView(
             type: AppStatusType.empty,
             icon: RemixIcons.fire_fill,

@@ -103,6 +103,15 @@ class PlayerController extends GetxController {
       }
 
       await getPlayUrl();
+    } on BiliRoomRestrictedException catch (error) {
+      // 平台主动不下发流（付费房 / 封禁 / 需密码 / 未开播）：换参数没用，
+      // 直接告诉用户真实原因，别报笼统的「读取视频信息失败」让人以为是 bug。
+      developer.log(
+        'Play blocked by platform: ${error.restriction.name}',
+        name: 'PlayerController',
+      );
+      ToastUtil.show(_biliRestrictionHint(error.restriction));
+      _main.updateRoom(success: false);
     } catch (error, stackTrace) {
       developer.log(
         'Play quality loading failed (${error.runtimeType})',
@@ -111,6 +120,22 @@ class PlayerController extends GetxController {
       );
       ToastUtil.show(_douyuLoginHint(i18n('read_video_failed')));
       _main.updateRoom(success: false);
+    }
+  }
+
+  /// B站平台限制对应的提示文案。
+  String _biliRestrictionHint(BiliRoomRestriction restriction) {
+    switch (restriction) {
+      case BiliRoomRestriction.paid:
+        return i18n('bili_room_paid');
+      case BiliRoomRestriction.locked:
+        return i18n('bili_room_locked');
+      case BiliRoomRestriction.needPassword:
+        return i18n('bili_room_need_password');
+      case BiliRoomRestriction.carousel:
+        return i18n('bili_room_carousel');
+      case BiliRoomRestriction.offline:
+        return i18n('bili_room_offline');
     }
   }
 

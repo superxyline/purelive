@@ -36,8 +36,6 @@ class _AreasRoomPageState extends State<AreasRoomPage> {
           customMobileBottomPadding: 85,
           customDesktopBottomPadding: 135,
           showScrollToTopBtn: SettingsService.to.page.showScrollToTopBtn.v,
-          showPageSizeSelector: SettingsService.to.page.showPageSizeSelector.v,
-          pageSizeOptions: SettingsService.to.page.pageSizeOptions,
           emptyBuilder: (context) => EmptyView(icon: Icons.live_tv_rounded, title: i18n('no_data'), subtitle: ''),
           contentBuilder: (context, list, scrollController) {
             return LayoutBuilder(

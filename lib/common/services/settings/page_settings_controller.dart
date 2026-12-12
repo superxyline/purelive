@@ -6,7 +6,6 @@ import 'package:pure_live/common/services/utils/hive_rx.dart';
 class PageSettingsController extends GetxController {
   static PageSettingsController get to => Get.find<PageSettingsController>();
 
-  final RxBool showPageSizeSelector = hiveBool('page_show_size_selector', true);
   final RxBool showScrollToTopBtn = hiveBool('page_show_scroll_top', true);
   final RxInt defaultPageSize = hiveInt('page_default_size', _getInitPageSize());
 
@@ -82,7 +81,6 @@ class PageSettingsController extends GetxController {
 
   Map<String, dynamic> toJson() {
     return {
-      'showPageSizeSelector': showPageSizeSelector.v,
       'showScrollToTopBtn': showScrollToTopBtn.v,
       'defaultPageSize': defaultPageSize.v,
       'pageSizeOptions': pageSizeOptions.toList(),
@@ -90,7 +88,6 @@ class PageSettingsController extends GetxController {
   }
 
   void fromJson(Map<String, dynamic> json) {
-    showPageSizeSelector.v = json['showPageSizeSelector'] as bool? ?? false;
     showScrollToTopBtn.v = json['showScrollToTopBtn'] as bool? ?? true;
     defaultPageSize.v = json['defaultPageSize'] as int? ?? _getInitPageSize();
 
@@ -107,7 +104,6 @@ class PageSettingsController extends GetxController {
   static Map<String, dynamic> extractConfig(Map<String, dynamic>? rootConfig) {
     final page = rootConfig?['page'] as Map<String, dynamic>? ?? {};
     return {
-      'showPageSizeSelector': page['showPageSizeSelector'] ?? true,
       'showScrollToTopBtn': page['showScrollToTopBtn'] ?? true,
       'defaultPageSize': page['defaultPageSize'] ?? PageSettingsController._getInitPageSize(),
       'pageSizeOptions': page['pageSizeOptions'] ?? PageSettingsController.getInitPageSizeOptions(),

@@ -89,8 +89,6 @@ class _WallpaperItemsPageState extends State<WallpaperItemsPage> {
           : BasePageView<BasePageScrollAndStateBone<WallpaperItem>, WallpaperItem>(
               controller: controller,
               showScrollToTopBtn: SettingsService.to.page.showScrollToTopBtn.v,
-              pageSizeOptions: SettingsService.to.page.pageSizeOptions,
-              showPageSizeSelector: SettingsService.to.page.showPageSizeSelector.v,
               emptyBuilder: (context) => AppStatusView(
                 type: AppStatusType.empty,
                 icon: Remix.image_line,

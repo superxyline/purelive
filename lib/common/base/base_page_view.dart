@@ -7,8 +7,6 @@ class BasePageView<C extends BasePageScrollAndStateBone<T>, T> extends Stateless
   final bool enableRefresh;
   final bool enableLoadMore;
   final bool? showScrollToTopBtn;
-  final bool showPageSizeSelector;
-  final List<int> pageSizeOptions;
   final double? customMobileBottomPadding;
   final double? customDesktopBottomPadding;
 
@@ -23,8 +21,6 @@ class BasePageView<C extends BasePageScrollAndStateBone<T>, T> extends Stateless
     this.enableRefresh = true,
     this.enableLoadMore = true,
     this.showScrollToTopBtn,
-    this.showPageSizeSelector = false,
-    this.pageSizeOptions = const [],
     this.customMobileBottomPadding,
     this.customDesktopBottomPadding,
     this.notLoginBuilder,

@@ -15,12 +15,9 @@ class PageSettingsPage extends GetView<SettingsService> {
         children: [
           context.buildGroupTitle(i18n("paging_controller")),
           context.buildModernCard([
-            context.buildSwitchTile(
-              title: i18n('show_page_size_selector'),
-              subtitle: i18n('show_page_size_selector_subtitle'),
-              value: SettingsService.to.page.showPageSizeSelector,
-              icon: Remix.list_settings_line,
-            ),
+            // 「显示每页数量选择器」开关已摘除：列表页从来没有渲染过这个下拉
+            // （BasePageView 收了参数但不用），开关是个空壳，开了没反应。
+            // 每页数量现在由下面的「选项管理」决定，桌面端读 defaultPageSize。
             context.buildSwitchTile(
               title: i18n('show_scroll_to_top'),
               subtitle: i18n('show_scroll_to_top_subtitle'),

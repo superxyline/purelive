@@ -81,8 +81,13 @@ class DanmakuManager {
     videoController.danmakuFps.value = dm.danmakuFps.v;
     videoController.danmakuFontFamilyName.value = dm.danmakuFontFamilyName.v;
 
-    // 设置 workers
-    workers.add(ever<bool>(videoController.hideDanmaku, (data) => dm.hideDanmaku.v = data));
+    // 房间内「画面弹幕」开关是房间本地状态：只隐藏画面覆盖层，不写回全局
+    // hideDanmaku。此前的双向同步会把一次画面隐藏放大成全局关闭——弹幕连接
+    // 被拆除（侧边栏列表随之断流）、控制栏的弹幕按钮也因全局门控
+    // （video_controller_panel 对 !hideDanmaku 的过滤）一起消失，房间里
+    // 没有任何入口可以重新打开，只能去设置页把全局开关关开一次。
+    // 全局开关只属于设置页：它仍是新房间的初始值与连接总闸。
+    // （对齐上游 liuchuancong/pure_live 4d4363d）
 
     final List<Rx> visualProperties = [
       videoController.danmakuArea,

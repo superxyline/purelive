@@ -288,8 +288,6 @@ class _FavoriteSiteTabsState extends State<_FavoriteSiteTabs> {
               subtitle: i18n("empty_favorite_online_subtitle"),
             ),
             showScrollToTopBtn: SettingsService.to.page.showScrollToTopBtn.v,
-            showPageSizeSelector: SettingsService.to.page.showPageSizeSelector.v,
-            pageSizeOptions: SettingsService.to.page.pageSizeOptions,
             contentBuilder: (context, list, scrollController) {
               return TabBarView(
                 children: availableSitesList.map((e) {

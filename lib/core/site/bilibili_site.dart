@@ -178,6 +178,9 @@ class BiliBiliSite implements LiveSite {
     }
 
     Object? lastError;
+    // 最后一轮「接口正常返回但没有 playurl」的响应：用于区分「付费/会员专属」
+    // 「未开播」「需要密码」等真实原因，避免一律报「读取视频信息失败」。
+    Map<String, dynamic>? lastData;
     for (var attempt = 0; attempt < candidates.length; attempt++) {
       final (tag, query) = candidates[attempt];
       if (query.isEmpty) continue;
@@ -201,6 +204,7 @@ class BiliBiliSite implements LiveSite {
           '[bilibili-playurl] $tag 请求无 playurl_info: '
           'code=$code message=$message live_status=$liveStatus qn=${qn ?? "-"}',
         );
+        if (data is Map) lastData = Map<String, dynamic>.from(data);
         lastError = BiliPlayApiException('code=$code message=$message');
         if (attempt == 0) kImgKey = '';
       } catch (error) {
@@ -209,7 +213,40 @@ class BiliBiliSite implements LiveSite {
         if (attempt == 0) kImgKey = '';
       }
     }
+    // 三级兜底全试过仍无流：先看是不是平台主动拒绝下发——这种情况换参数、
+    // 换签名都不会有用，必须让用户知道真实原因。
+    final restriction = _detectRestriction(lastData);
+    if (restriction != null) throw restriction;
     throw BiliPlayApiException('取流接口不可用：$lastError');
+  }
+
+  /// 平台主动不下发流时的原因分类；不属于这些情况返回 null。
+  ///
+  /// 判据来自官方播放器文档 RoomInfo：
+  /// - `all_special_types` 含 **1 = 付费**（如「迷影社」这类放映厅会员专属房，
+  ///   非大会员 `playurl_info.playurl` 恒为 null，换任何参数都拿不到）
+  /// - `is_locked` = 直播间已封禁
+  /// - `encrypted` 且未 `pwd_verified` = 需要房间密码
+  /// - `live_status != 1` = 未开播 / 轮播（`live_status` 2=轮播）
+  static BiliRoomRestrictedException? _detectRestriction(Map<String, dynamic>? data) {
+    if (data == null) return null;
+    final specialTypes = (data['all_special_types'] as List?) ?? const [];
+    final isPaid = specialTypes.any((e) => e.toString() == '1');
+    if (isPaid) return BiliRoomRestrictedException(BiliRoomRestriction.paid);
+
+    if (data['is_locked'] == true) {
+      return BiliRoomRestrictedException(BiliRoomRestriction.locked);
+    }
+    if (data['encrypted'] == true && data['pwd_verified'] != true) {
+      return BiliRoomRestrictedException(BiliRoomRestriction.needPassword);
+    }
+    final liveStatus = data['live_status'];
+    if (liveStatus is num && liveStatus.toInt() != 1) {
+      return BiliRoomRestrictedException(
+        liveStatus.toInt() == 2 ? BiliRoomRestriction.carousel : BiliRoomRestriction.offline,
+      );
+    }
+    return null;
   }
 
   /// 签名参数；WBI 密钥拿不到时返回空表，让调用方直接跳到免签名兜底。
@@ -352,6 +389,10 @@ class BiliBiliSite implements LiveSite {
         _alertIfLoginClamped(result, requestedQn, actualQn);
       }
       return entries.map((e) => e.url).toList();
+    } on BiliRoomRestrictedException {
+      // 平台限制必须原样抛出：调用方靠类型给出真实原因（付费房 / 封禁 / 需密码），
+      // 包成普通 Exception 就退回笼统的「读取视频信息失败」了。
+      rethrow;
     } catch (e) {
       throw Exception(e.toString());
     }
@@ -841,7 +882,16 @@ class BiliBiliSite implements LiveSite {
       if (Get.isRegistered<PlayerController>()) {
         final PlayerController playerController = Get.find<PlayerController>();
         final currentRoom = playerController.currentRoom;
-        if (currentRoom != null) return currentRoom.getLiveRoomWithError();
+        // 只有请求的就是正在播放的那个房间、且不是列表轻量刷新时，才能复用
+        // 它的卡片数据。原实现两个条件都不看：关注列表批量刷新时任一房间
+        // 请求失败，都会把「正在播放的房间」当成结果返回，列表按 roomId 匹配
+        // 后就把那个房间的状态覆盖成离线——表现就是「刷新完提示完毕，但
+        // 正在播的直播间被显示成未开播」。
+        // light（列表刷新）一律返回空对象：调用方靠 hasUsableCardData 跳过，
+        // 保留上一次的状态，不会因为一次接口抖动就把房间判成下播。
+        if (!light && currentRoom != null && currentRoom.roomId == roomId && currentRoom.platform == platform) {
+          return currentRoom.getLiveRoomWithError();
+        }
       }
       return LiveRoom(roomId: roomId, platform: platform).getLiveRoomWithError();
     }
@@ -1047,4 +1097,32 @@ class BiliPlayApiException implements Exception {
 
   @override
   String toString() => 'BiliPlayApiException: $message';
+}
+
+/// 平台**主动**不下发流的原因（换参数 / 换签名 / 换档位都不会有用）。
+enum BiliRoomRestriction {
+  /// 付费 / 会员专属直播间：`all_special_types` 含 1，非大会员恒无 playurl。
+  paid,
+
+  /// 直播间已被封禁（`is_locked`）。
+  locked,
+
+  /// 需要房间密码（`encrypted` 且未 `pwd_verified`）。
+  needPassword,
+
+  /// 轮播中（`live_status == 2`），不是实时直播流。
+  carousel,
+
+  /// 未开播。
+  offline,
+}
+
+/// 平台拒绝下发流。UI 层据此给出真实原因，而不是笼统的「读取视频信息失败」。
+class BiliRoomRestrictedException implements Exception {
+  BiliRoomRestrictedException(this.restriction);
+
+  final BiliRoomRestriction restriction;
+
+  @override
+  String toString() => 'BiliRoomRestrictedException: ${restriction.name}';
 }

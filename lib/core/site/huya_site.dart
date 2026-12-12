@@ -291,7 +291,7 @@ class HuyaSite implements LiveSite {
       if (fansCount.isNotEmpty) room.followers = fansCount;
       return room;
     } else {
-      return await _buildRoomWithFallback(platform, roomId, fansHint: fansCount);
+      return await _buildRoomWithFallback(platform, roomId, fansHint: fansCount, light: light);
     }
   }
 
@@ -315,7 +315,12 @@ class HuyaSite implements LiveSite {
   /// mp 接口失败时的回退：隐藏 WebView 加载房间页（真实 JS 环境可通过
   /// 虎牙风控），组装成 profileRoom 同构数据后走同一解析；仍失败则按
   /// 错误房间处理（播放中返回当前房间避免打断观看）。
-  Future<LiveRoom> _buildRoomWithFallback(String platform, String roomId, {String fansHint = ''}) async {
+  Future<LiveRoom> _buildRoomWithFallback(
+    String platform,
+    String roomId, {
+    String fansHint = '',
+    bool light = false,
+  }) async {
     try {
       final pageData = await fetchHuyaRoomInfoViaWebview(roomId);
       if (pageData != null && pageData.streamLines.isNotEmpty) {
@@ -333,7 +338,16 @@ class HuyaSite implements LiveSite {
     if (Get.isRegistered<PlayerController>()) {
       final PlayerController playerController = Get.find<PlayerController>();
       final currentRoom = playerController.currentRoom;
-      if (currentRoom != null) return currentRoom.getLiveRoomWithError();
+      // 只有请求的就是正在播放的那个房间、且不是列表轻量刷新时，才能复用
+      // 它的卡片数据。原实现两个条件都不看：关注列表批量刷新时任一房间
+      // 请求失败，都会把「正在播放的房间」当成结果返回，列表按 roomId 匹配
+      // 后就把那个房间的状态覆盖成离线——表现就是「刷新完提示完毕，但
+      // 正在播的直播间被显示成未开播」。
+      // light（列表刷新）一律返回空对象：调用方靠 hasUsableCardData 跳过，
+      // 保留上一次的状态，不会因为一次接口抖动就把房间判成下播。
+      if (!light && currentRoom != null && currentRoom.roomId == roomId && currentRoom.platform == platform) {
+        return currentRoom.getLiveRoomWithError();
+      }
     }
     return LiveRoom(roomId: roomId, platform: platform).getLiveRoomWithError();
   }

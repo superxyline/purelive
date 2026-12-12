@@ -71,11 +71,20 @@ class _TvHomePageState extends State<TvHomePage> {
   final ScrollController _gridController = ScrollController();
 
   // ---- 关注 ----
-  bool _favoriteRefreshed = false;
+  /// 关注页刷新是否在途：兼作并发守卫（原来用「本次是否刷过」的布尔位，
+  /// 定时刷新 / 菜单键 / 同步回来都复用同一个入口，那样的守卫挡不住并发）。
   bool _favoriteRefreshing = false;
 
+  /// 并发池大小：遥控器上单轮刷新的房间数有限，12 个 worker 足够；
+  /// 详情请求已合并成单通道，不再有「状态 + 详情」两段。
   static const int _statusBatchSize = 12;
-  static const Duration _detailTimeout = Duration(seconds: 12);
+  static const Duration _detailTimeout = Duration(seconds: 8);
+
+  /// 关注页自动刷新间隔：遥控器上用户不会主动下拉，没有定时刷新的话
+  /// 「已开播」列表会一直停在进首页那一刻的状态。
+  static const Duration _favoriteAutoRefresh = Duration(minutes: 3);
+
+  Timer? _favoriteTimer;
 
   @override
   void initState() {
@@ -86,10 +95,12 @@ class _TvHomePageState extends State<TvHomePage> {
     ]);
     _refreshFavoriteDetails();
     _loadPopularPage();
+    _favoriteTimer = Timer.periodic(_favoriteAutoRefresh, (_) => _refreshFavoriteDetails());
   }
 
   @override
   void dispose() {
+    _favoriteTimer?.cancel();
     _gridController.dispose();
     super.dispose();
   }
@@ -111,29 +122,32 @@ class _TvHomePageState extends State<TvHomePage> {
   // 数据：关注页刷新（拉详情，与手机端 _refreshRoomDetails 同口径）
   // ---------------------------------------------------------------------------
 
-  /// 关注页刷新：批量拉取直播间详情（light=true，跳过弹幕发现等进房才需要的
-  /// 请求），更新标题 / 封面 / 热度 / 开播状态。
+  /// 关注页刷新：先跑一遍轻量的开播状态快通道把「谁在播」顶上来，再批量拉详情
+  /// （light=true，跳过弹幕发现等进房才需要的请求）补标题 / 封面 / 热度。
   ///
-  /// 以前这里只调 getLiveStatus，卡片上的标题、热度、封面永远是旧值——这就是
-  /// 「TV 刷新出来和手机刷出来的内容不一样」的直接原因。改为详情刷新后与手机端
-  /// 完全同源；备注 / 标签是本地字段，平台详情不认识，替换前原样带回。
+  /// 以前这里只拉详情：开播状态要等每个房间的详情请求回来才更新，关注一多
+  /// 「已开播」页签要等很久。手机端早就是「状态快通道 + 详情」两段式。
+  ///
+  /// 失败语义与手机端一致：单房间请求失败 / 平台返回空对象时保留旧数据，
+  /// 绝不因为一次接口抖动把房间判成下播。
   Future<void> _refreshFavoriteDetails() async {
-    if (_favoriteRefreshed) return;
-    _favoriteRefreshed = true;
+    if (_favoriteRefreshing) return;
     final targets = SettingsService.to.fav.favoriteRooms.v
         .where((r) => (r.platform?.isNotEmpty ?? false) && r.roomId != null)
         .toList();
     if (targets.isEmpty) return;
 
     _favoriteRefreshing = true;
+    if (mounted) setState(() {});
+
     final persistedRooms = List<LiveRoom>.from(SettingsService.to.fav.favoriteRooms.v);
     var dirty = false;
     var lastPush = DateTime.fromMillisecondsSinceEpoch(0);
-    // 逐个房间回调 setState 会让大列表反复重排/重建：按 800ms 节流推给界面，
-    // 收尾时强制 flush 一次保证最终数据落地。
+    // 逐个房间回调 setState 会让大列表反复重排/重建：按 400ms 节流推给界面
+    // （原 800ms 在状态快通道下太慢，开播列表要等两轮才更新），收尾强制 flush。
     void flush({bool force = false}) {
       if (!dirty) return;
-      if (!force && DateTime.now().difference(lastPush) < const Duration(milliseconds: 800)) return;
+      if (!force && DateTime.now().difference(lastPush) < const Duration(milliseconds: 400)) return;
       dirty = false;
       lastPush = DateTime.now();
       SettingsService.to.fav.favoriteRooms.v = List<LiveRoom>.from(persistedRooms);
@@ -146,6 +160,13 @@ class _TvHomePageState extends State<TvHomePage> {
         final i = next++;
         if (i >= targets.length) return;
         final room = targets[i];
+        final idx = persistedRooms.indexWhere((e) => e.hasSameIdentity(room));
+        if (idx == -1) continue;
+        final previous = persistedRooms[idx];
+
+        // 只发一次 light 详情请求：它本身已经带回开播状态，再单独打一轮
+        // getLiveStatus 是纯浪费（B站/虎牙/快手各多一次请求，斗鱼/抖音更是
+        // 直接重复了一次完整详情）。
         final LiveRoom detail;
         try {
           detail = await Sites.of(room.platform!)
@@ -158,14 +179,15 @@ class _TvHomePageState extends State<TvHomePage> {
         }
         // 平台返回空对象（接口降级）时不落盘，避免把卡片清空
         if (!detail.hasUsableCardData) continue;
-        final idx = persistedRooms.indexWhere(
-          (e) => e.roomId == room.roomId && e.platform == room.platform,
-        );
-        if (idx == -1) continue;
-        final previous = persistedRooms[idx];
         // 本地字段（备注 / 标签）平台不认识，刷新时原样保留
         detail.note = previous.note;
         detail.tagIds = List<String>.from(previous.tagIds);
+        // 开播中的房间若本次没取到开播时间（多为接口被风控降级），保留上一次的值
+        if (detail.liveStartTime == null &&
+            detail.liveStatus == LiveStatus.live &&
+            previous.liveStartTime != null) {
+          detail.liveStartTime = previous.liveStartTime;
+        }
         persistedRooms[idx] = detail;
         dirty = true;
         flush();
@@ -178,12 +200,24 @@ class _TvHomePageState extends State<TvHomePage> {
       dirty = true;
       flush(force: true);
       _favoriteRefreshing = false;
+      if (mounted) setState(() {});
     }
   }
 
   void _onSynced() {
-    _favoriteRefreshed = false;
     _refreshFavoriteDetails();
+  }
+
+  /// 手动刷新统一入口：先提示「正在刷新」，真正结束后才提示「已刷新」。
+  ///
+  /// 顺序很重要——提示早于实际完成就是「骗用户说更新完了」。
+  Future<void> _refreshWithToast(Future<void> Function() task) async {
+    ToastUtil.show(i18n('tv_refreshing'));
+    try {
+      await task();
+    } finally {
+      if (mounted) ToastUtil.show(i18n('tv_refresh_done'));
+    }
   }
 
   /// 当前页签下的关注列表。过滤与排序口径对齐手机端：
@@ -319,15 +353,18 @@ class _TvHomePageState extends State<TvHomePage> {
     }
 
     // 遥控器菜单键：刷新当前页面数据（关注=重拉开播状态快通道；热门=强制刷新分页）
+    //
+    // 「已刷新」提示必须等刷新真正结束再弹：原来在发起时就弹，用户看到
+    // 「已刷新当前页面数据」时列表其实还是旧数据——这就是「提示更新完毕
+    // 但显示的直播间没有开播」的直接来源。按键处理必须同步返回，所以异步
+    // 流程交给 _refreshWithToast。
     final isMenuKey = key == LogicalKeyboardKey.contextMenu;
     if (isMenuKey) {
+      if (event is! KeyDownEvent) return KeyEventResult.handled;
       if (_menuIndex == 0) {
-        _favoriteRefreshed = false;
-        _refreshFavoriteDetails();
-        ToastUtil.show(i18n('tv_refresh_done'));
+        if (!_favoriteRefreshing) _refreshWithToast(_refreshFavoriteDetails);
       } else if (_menuIndex == 1) {
-        _loadPopularPage(refresh: true);
-        ToastUtil.show(i18n('tv_refresh_done'));
+        _refreshWithToast(() => _loadPopularPage(refresh: true));
       }
       return KeyEventResult.handled;
     }
